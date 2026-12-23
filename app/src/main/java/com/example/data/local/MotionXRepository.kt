@@ -1,0 +1,90 @@
+package com.example.data.local
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import com.example.engine.StoryAndJsonEngine
+import com.example.model.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+class MotionXRepository(
+    private val dao: MotionXDao,
+    private val settingsStore: SettingsStore
+) {
+    val settings: Flow<StudioSettings> = settingsStore.settings
+
+    val projects: Flow<List<ProjectDocument>> = dao.observeProjects().map { list ->
+        list.mapNotNull { entity ->
+            runCatching { StoryAndJsonEngine.deserializeProject(entity.projectJson) }.getOrNull()
+        }
+    }
+
+    val customCharacters: Flow<List<CharacterRig>> = dao.observeCustomCharacters().map { list ->
+        list.map { e ->
+            CharacterRig(
+                id = e.id,
+                name = e.name,
+                role = e.role,
+                isFemale = e.isFemale,
+                isElder = e.isElder,
+                isChild = e.isChild,
+                outfitKind = runCatching { OutfitKind.valueOf(e.outfitKind) }.getOrDefault(OutfitKind.SHIRT),
+                skinColor = Color(e.skinColorHex.toInt()),
+                hairColor = Color(e.hairColorHex.toInt()),
+                shirtColor = Color(e.shirtColorHex.toInt()),
+                pantsColor = Color(e.pantsColorHex.toInt()),
+                hasGlasses = e.hasGlasses,
+                hasCap = e.hasCap
+            )
+        }
+    }
+
+    suspend fun saveProject(project: ProjectDocument) {
+        val now = System.currentTimeMillis()
+        val updated = project.copy(updatedAt = now)
+        val json = StoryAndJsonEngine.serializeProject(updated)
+        dao.upsertProject(
+            ProjectEntity(
+                id = updated.id,
+                title = updated.title,
+                mode = updated.mode.name,
+                aspectRatio = updated.aspectRatio.label,
+                sceneCount = updated.sceneCount,
+                durationSec = updated.totalDurationSec,
+                projectJson = json,
+                updatedAt = now
+            )
+        )
+    }
+
+    suspend fun deleteProject(id: String) = dao.deleteProject(id)
+
+    suspend fun saveCustomCharacter(rig: CharacterRig) {
+        dao.upsertCharacter(
+            CustomCharacterEntity(
+                id = rig.id,
+                name = rig.name,
+                role = rig.role,
+                isFemale = rig.isFemale,
+                isElder = rig.isElder,
+                isChild = rig.isChild,
+                outfitKind = rig.outfitKind.name,
+                skinColorHex = rig.skinColor.toArgb().toLong() and 0xFFFFFFFFL,
+                hairColorHex = rig.hairColor.toArgb().toLong() and 0xFFFFFFFFL,
+                shirtColorHex = rig.shirtColor.toArgb().toLong() and 0xFFFFFFFFL,
+                pantsColorHex = rig.pantsColor.toArgb().toLong() and 0xFFFFFFFFL,
+                hasGlasses = rig.hasGlasses,
+                hasCap = rig.hasCap,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun deleteCustomCharacter(id: String) = dao.deleteCharacter(id)
+
+    suspend fun setDarkTheme(enabled: Boolean) = settingsStore.setDarkTheme(enabled)
+    suspend fun setDefaultSubtitles(enabled: Boolean) = settingsStore.setDefaultSubtitles(enabled)
+    suspend fun setDefaultVoiceover(enabled: Boolean) = settingsStore.setDefaultVoiceover(enabled)
+    suspend fun setDefaultRatio(ratio: AspectRatio) = settingsStore.setDefaultRatio(ratio)
+    suspend fun setDefaultVoiceSpeed(speed: Float) = settingsStore.setDefaultVoiceSpeed(speed)
+}

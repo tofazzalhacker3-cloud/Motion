@@ -1,0 +1,160 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.components.MotionXTopBar
+import com.example.ui.components.SplashBrandingOverlay
+import com.example.ui.components.StudioDrawerContent
+import com.example.ui.screens.*
+import com.example.ui.theme.MotionXTheme
+import com.example.viewmodel.MotionXViewModel
+import com.example.viewmodel.StudioRoute
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val vm: MotionXViewModel = viewModel()
+            val settings by vm.settings.collectAsState()
+
+            MotionXTheme(darkTheme = settings.darkTheme) {
+                MotionXAppRoot(vm = vm)
+            }
+        }
+    }
+}
+
+@Composable
+fun MotionXAppRoot(vm: MotionXViewModel) {
+    val currentRoute by vm.currentRoute.collectAsState()
+    val canGoBack by vm.canGoBack.collectAsState()
+    val settings by vm.settings.collectAsState()
+    val savedProjects by vm.savedProjects.collectAsState()
+    val toastMsg by vm.toastMessage.collectAsState()
+
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    var showSplash by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        delay(1150L)
+        showSplash = false
+    }
+
+    LaunchedEffect(toastMsg) {
+        toastMsg?.let { msg ->
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+            vm.clearToast()
+        }
+    }
+
+    BackHandler(enabled = drawerState.isOpen || canGoBack) {
+        if (drawerState.isOpen) {
+            scope.launch { drawerState.close() }
+        } else {
+            vm.navigateBack()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                StudioDrawerContent(
+                    currentRoute = currentRoute,
+                    projectCount = savedProjects.size,
+                    onNavigate = { vm.navigateTo(it) },
+                    onClose = { scope.launch { drawerState.close() } }
+                )
+            }
+        ) {
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    MotionXTopBar(
+                        route = currentRoute,
+                        canGoBack = canGoBack,
+                        darkTheme = settings.darkTheme,
+                        onBack = { vm.navigateBack() },
+                        onOpenMenu = { scope.launch { drawerState.open() } },
+                        onToggleTheme = { vm.setDarkTheme(!settings.darkTheme) },
+                        onOpenGuide = { vm.navigateTo(StudioRoute.GUIDE) }
+                    )
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    AnimatedContent(
+                        targetState = currentRoute,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 680.dp),
+                        label = "route_transition"
+                    ) { route ->
+                        when (route) {
+                            StudioRoute.HOME -> HomeDashboardScreen(
+                                savedProjects = savedProjects,
+                                onNavigate = { vm.navigateTo(it) },
+                                onLoadTemplate = { vm.loadStockTemplate(it) },
+                                onOpenSavedProject = { vm.openSavedProject(it) }
+                            )
+                            StudioRoute.STORY_QUICK -> QuickStoryScreen(vm)
+                            StudioRoute.CREATE_2D -> Create2DStoryScreen(vm)
+                            StudioRoute.TEXT_MOTION -> TextMotionStudioScreen(vm)
+                            StudioRoute.AUDIO_TO_VIDEO -> AudioToVideoScreen(vm)
+                            StudioRoute.JSON_VIDEO -> JsonToVideoScreen(vm)
+                            StudioRoute.AI_FORM -> AiPromptBuilderScreen(vm)
+                            StudioRoute.CATEGORY_STUDIO -> CategoryTwistScreen(vm)
+                            StudioRoute.CHARACTER_DESIGNER -> CharacterDesignerScreen(vm)
+                            StudioRoute.STOCK_LIBRARY -> StockLibraryScreen(vm)
+                            StudioRoute.PROJECTS -> MyProjectsScreen(vm)
+                            StudioRoute.PREVIEW -> PreviewStudioScreen(vm)
+                            StudioRoute.VOICEOVER_SCRIPT -> VoiceoverScriptScreen(vm)
+                            StudioRoute.GUIDE -> GuideScreen(onNavigate = { vm.navigateTo(it) })
+                            StudioRoute.SETTINGS -> SettingsScreen(
+                                settings = settings,
+                                onSetDarkTheme = vm::setDarkTheme,
+                                onSetDefaultSubtitles = vm::setDefaultSubtitles,
+                                onSetDefaultVoiceover = vm::setDefaultVoiceover,
+                                onSetDefaultRatio = vm::setDefaultRatio,
+                                onSetDefaultVoiceSpeed = vm::setDefaultVoiceSpeed
+                            )
+                            StudioRoute.ALL_FEATURES -> AllFeaturesScreen(onNavigate = { vm.navigateTo(it) })
+                            StudioRoute.DEVELOPER -> DeveloperScreen(onOpenGuide = { vm.navigateTo(StudioRoute.GUIDE) })
+                        }
+                    }
+                }
+            }
+        }
+
+        SplashBrandingOverlay(
+            visible = showSplash,
+            onDismiss = { showSplash = false }
+        )
+    }
+}

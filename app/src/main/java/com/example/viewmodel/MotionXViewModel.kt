@@ -1,0 +1,828 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.MotionXCatalog
+import com.example.data.local.MotionXDatabase
+import com.example.data.local.MotionXRepository
+import com.example.data.local.SettingsStore
+import com.example.data.local.StudioSettings
+import com.example.engine.*
+import com.example.model.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+enum class StudioRoute(val title: String) {
+    HOME("MotionX Studio"),
+    STORY_QUICK("Story to Video"),
+    CREATE_2D("2D Story Builder"),
+    TEXT_MOTION("Kinetic Text Motion"),
+    AUDIO_TO_VIDEO("Audio to Video"),
+    JSON_VIDEO("JSON to Video"),
+    AI_FORM("AI Prompt Builder"),
+    CATEGORY_STUDIO("Genre & Twist Studio"),
+    CHARACTER_DESIGNER("Character Designer"),
+    STOCK_LIBRARY("Stock Library"),
+    PROJECTS("My Projects"),
+    PREVIEW("Studio Preview"),
+    VOICEOVER_SCRIPT("Voiceover Script"),
+    GUIDE("Step-by-Step Guide"),
+    SETTINGS("Settings"),
+    ALL_FEATURES("All Features"),
+    DEVELOPER("Developer")
+}
+
+class MotionXViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repo = MotionXRepository(
+        MotionXDatabase.getInstance(application).dao(),
+        SettingsStore(application)
+    )
+
+    val audioEngine = AudioStudioEngine(application)
+
+    private val _routeStack = MutableStateFlow(listOf(StudioRoute.HOME))
+    val currentRoute: StateFlow<StudioRoute> = _routeStack.map { it.last() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, StudioRoute.HOME)
+    val canGoBack: StateFlow<Boolean> = _routeStack.map { it.size > 1 }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val settings: StateFlow<StudioSettings> = repo.settings
+        .stateIn(viewModelScope, SharingStarted.Eagerly, StudioSettings())
+
+    val savedProjects: StateFlow<List<ProjectDocument>> = repo.projects
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val customCharacters: StateFlow<List<CharacterRig>> = repo.customCharacters
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _project = MutableStateFlow(
+        ProjectDocument(
+            title = MotionXCatalog.stockTemplates.first().title,
+            mode = VideoMode.CARTOON_2D,
+            aspectRatio = AspectRatio.RATIO_9_16,
+            cartoonScenes = MotionXCatalog.stockTemplates.first().scenes
+        )
+    )
+    val project: StateFlow<ProjectDocument> = _project.asStateFlow()
+
+    private val undoStack = ArrayDeque<ProjectDocument>()
+
+    // Playback state
+    private val _isPlaying = MutableStateFlow(false)
+    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _playTimeSec = MutableStateFlow(0f)
+    val playTimeSec: StateFlow<Float> = _playTimeSec.asStateFlow()
+
+    private val _playbackSpeed = MutableStateFlow(1.0f)
+    val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
+
+    private val _selectedSceneIdx = MutableStateFlow(0)
+    val selectedSceneIdx: StateFlow<Int> = _selectedSceneIdx.asStateFlow()
+
+    // Audio & Voiceover state
+    private val _isRecording = MutableStateFlow(false)
+    val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
+
+    private val _audioAnalysis = MutableStateFlow<AudioAnalysisResult?>(null)
+    val audioAnalysis: StateFlow<AudioAnalysisResult?> = _audioAnalysis.asStateFlow()
+
+    private val _isSynthesizingVoice = MutableStateFlow(false)
+    val isSynthesizingVoice: StateFlow<Boolean> = _isSynthesizingVoice.asStateFlow()
+
+    // Export state
+    private val _isExporting = MutableStateFlow(false)
+    val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
+
+    private val _exportProgress = MutableStateFlow(0f)
+    val exportProgress: StateFlow<Float> = _exportProgress.asStateFlow()
+
+    private val _exportStatus = MutableStateFlow("")
+    val exportStatus: StateFlow<String> = _exportStatus.asStateFlow()
+
+    private val _lastExportedMp4 = MutableStateFlow<File?>(null)
+    val lastExportedMp4: StateFlow<File?> = _lastExportedMp4.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private var playJob: Job? = null
+    private var lastSpokenSceneIndex = -1
+    private var activeRecordingFile: File? = null
+
+    init {
+        audioEngine.initTts()
+    }
+
+    fun showToast(msg: String) {
+        _toastMessage.value = msg
+    }
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    fun navigateTo(route: StudioRoute) {
+        if (currentRoute.value == route) return
+        if (currentRoute.value == StudioRoute.PREVIEW || currentRoute.value == StudioRoute.TEXT_MOTION) {
+            pause()
+        }
+        _routeStack.update { stack ->
+            if (route == StudioRoute.HOME) listOf(StudioRoute.HOME)
+            else stack + route
+        }
+    }
+
+    fun navigateBack(): Boolean {
+        val stack = _routeStack.value
+        if (stack.size <= 1) return false
+        pause()
+        _routeStack.value = stack.dropLast(1)
+        return true
+    }
+
+    // -------------------------------------------------------------------------
+    // PLAYBACK ENGINE (60fps smooth ticker)
+    // -------------------------------------------------------------------------
+
+    fun togglePlay() {
+        if (_isPlaying.value) pause() else play()
+    }
+
+    fun play() {
+        if (_isPlaying.value) return
+        val proj = _project.value
+        val dur = proj.totalDurationSec
+        if (_playTimeSec.value >= dur - 0.05f) {
+            _playTimeSec.value = 0f
+        }
+        _isPlaying.value = true
+        lastSpokenSceneIndex = -1
+
+        // Play attached audio track if available
+        val audioFile = proj.audioPath?.let { File(it) }?.takeIf { it.exists() }
+        if (audioFile != null) {
+            val startAt = (_playTimeSec.value - proj.audioOffsetSec).coerceAtLeast(0f)
+            audioEngine.playAudioFile(audioFile.absolutePath, startAt, _playbackSpeed.value)
+        }
+
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
+            var lastNs = System.nanoTime()
+            while (_isPlaying.value) {
+                delay(16L)
+                val now = System.nanoTime()
+                val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.08f) * _playbackSpeed.value
+                lastNs = now
+
+                val currentProj = _project.value
+                val nextT = _playTimeSec.value + dt
+                if (nextT >= currentProj.totalDurationSec) {
+                    _playTimeSec.value = currentProj.totalDurationSec
+                    pause()
+                    break
+                } else {
+                    _playTimeSec.value = nextT
+                    val idx = MotionXRenderer.sceneIndexAtTime(currentProj, nextT)
+                    if (idx != _selectedSceneIdx.value) {
+                        _selectedSceneIdx.value = idx
+                    }
+                    if (idx != lastSpokenSceneIndex && currentProj.voiceoverEnabled && audioFile == null) {
+                        lastSpokenSceneIndex = idx
+                        speakSceneAt(currentProj, idx)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun speakSceneAt(proj: ProjectDocument, idx: Int) {
+        when (proj.mode) {
+            VideoMode.CARTOON_2D -> {
+                val sc = proj.cartoonScenes.getOrNull(idx) ?: return
+                if (sc.spokenLine.isNotBlank()) {
+                    audioEngine.speakLineWithEmotion(
+                        sc.spokenLine, sc.emotion,
+                        proj.voiceoverSpeed * _playbackSpeed.value,
+                        proj.voicePitch,
+                        proj.voiceTonePreset
+                    )
+                }
+            }
+            VideoMode.TEXT_MOTION -> {
+                val sc = proj.textMotionScenes.getOrNull(idx) ?: return
+                if (sc.spokenLine.isNotBlank()) {
+                    audioEngine.speakLineWithEmotion(
+                        sc.spokenLine, sc.emotion,
+                        proj.voiceoverSpeed * _playbackSpeed.value,
+                        proj.voicePitch,
+                        proj.voiceTonePreset
+                    )
+                }
+            }
+        }
+    }
+
+    fun pause() {
+        _isPlaying.value = false
+        playJob?.cancel()
+        audioEngine.stopPlayback()
+        audioEngine.stopTts()
+    }
+
+    fun seekTo(sec: Float) {
+        val dur = _project.value.totalDurationSec
+        val clamped = sec.coerceIn(0f, dur)
+        _playTimeSec.value = clamped
+        _selectedSceneIdx.value = MotionXRenderer.sceneIndexAtTime(_project.value, clamped)
+        if (_isPlaying.value) {
+            lastSpokenSceneIndex = -1
+            val audioFile = _project.value.audioPath?.let { File(it) }?.takeIf { it.exists() }
+            if (audioFile != null) {
+                val startAt = (clamped - _project.value.audioOffsetSec).coerceAtLeast(0f)
+                audioEngine.playAudioFile(audioFile.absolutePath, startAt, _playbackSpeed.value)
+            }
+        }
+    }
+
+    fun jumpToScene(index: Int) {
+        val t = MotionXRenderer.sceneStartTime(_project.value, index)
+        _selectedSceneIdx.value = index
+        seekTo(t)
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        _playbackSpeed.value = speed
+        if (_isPlaying.value) {
+            val current = _playTimeSec.value
+            pause()
+            seekTo(current)
+            play()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // PROJECT CREATION & MUTATION
+    // -------------------------------------------------------------------------
+
+    private fun pushUndo() {
+        if (undoStack.size >= 20) undoStack.removeFirst()
+        undoStack.addLast(_project.value)
+    }
+
+    fun canUndo(): Boolean = undoStack.isNotEmpty()
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        _project.value = undoStack.removeLast()
+        showToast("Undid last change")
+    }
+
+    fun updateProject(transform: (ProjectDocument) -> ProjectDocument) {
+        pushUndo()
+        _project.value = transform(_project.value)
+    }
+
+    fun loadStockTemplate(template: StockStoryTemplate, openPreview: Boolean = true) {
+        pause()
+        val s = settings.value
+        _project.value = ProjectDocument(
+            title = template.title,
+            mode = template.mode,
+            aspectRatio = template.aspectRatio,
+            subtitleEnabled = s.defaultSubtitles,
+            voiceoverEnabled = s.defaultVoiceover,
+            voiceoverSpeed = s.defaultVoiceoverSpeed,
+            cartoonScenes = template.scenes,
+            textMotionScenes = template.motionScenes,
+            textMotionTheme = template.motionTheme
+        )
+        _playTimeSec.value = 0f
+        _selectedSceneIdx.value = 0
+        _audioAnalysis.value = null
+        _lastExportedMp4.value = null
+        if (openPreview) {
+            navigateTo(if (template.mode == VideoMode.TEXT_MOTION) StudioRoute.TEXT_MOTION else StudioRoute.PREVIEW)
+            play()
+        }
+    }
+
+    fun createQuickStoryVideo(topic: String, mode: VideoMode, ratio: AspectRatio) {
+        val cleanTopic = topic.trim().ifBlank { MotionXCatalog.storyTopics.random() }
+        val s = settings.value
+        if (mode == VideoMode.TEXT_MOTION) {
+            val script = """
+                [Featured Insight] $cleanTopic | $cleanTopic
+                ! Common mistake most people make | Low progress
+                + Focused daily consistency | Real results
+                list: 3 Action Steps | Start small today, Track every milestone, Keep your voice clear
+                CTA: Start Creating Now | MOTIONX
+            """.trimIndent()
+            val scenes = StoryAndJsonEngine.parseTextMotionScript(script)
+            _project.value = ProjectDocument(
+                title = cleanTopic,
+                mode = VideoMode.TEXT_MOTION,
+                aspectRatio = ratio,
+                subtitleEnabled = s.defaultSubtitles,
+                voiceoverEnabled = s.defaultVoiceover,
+                voiceoverSpeed = s.defaultVoiceoverSpeed,
+                textMotionTheme = TextMotionTheme.MAROON,
+                textMotionScenes = scenes
+            )
+            _playTimeSec.value = 0f
+            navigateTo(StudioRoute.TEXT_MOTION)
+            play()
+        } else {
+            val autoGenre = StoryAndJsonEngine.detectGenreExtreme(cleanTopic)
+            val story = if (cleanTopic.contains("\n") || cleanTopic.length > 90) {
+                cleanTopic
+            } else {
+                StoryAndJsonEngine.generateGenreStoryScript(cleanTopic, autoGenre, addTwist = true)
+            }
+            val scenes = StoryAndJsonEngine.buildCartoonScenesFromStory(cleanTopic.lines().first().take(48), story)
+            val tempDoc = ProjectDocument(
+                title = cleanTopic.lines().first().take(48),
+                mode = VideoMode.CARTOON_2D,
+                aspectRatio = ratio,
+                subtitleEnabled = s.defaultSubtitles,
+                voiceoverEnabled = s.defaultVoiceover,
+                voiceoverSpeed = s.defaultVoiceoverSpeed,
+                cartoonScenes = scenes
+            )
+            val report = StoryAndJsonEngine.analyzeVoiceoverProject(tempDoc)
+            _project.value = tempDoc.copy(
+                voiceoverSpeed = minOf(s.defaultVoiceoverSpeed, report.recommendedSpeed)
+            )
+            _playTimeSec.value = 0f
+            _selectedSceneIdx.value = 0
+            navigateTo(StudioRoute.PREVIEW)
+            play()
+        }
+    }
+
+    fun createDetailed2DVideo(
+        title: String,
+        storyScript: String,
+        ratio: AspectRatio,
+        leadCharacterId: String,
+        defaultBgId: String,
+        cameraMove: CameraMove,
+        subtitles: Boolean,
+        voiceover: Boolean
+    ) {
+        val cleanTitle = title.trim().ifBlank { "My Animated Story" }
+        val cleanScript = storyScript.trim().ifBlank {
+            StoryAndJsonEngine.generateGenreStoryScript(cleanTitle, StoryGenre.LIFE, addTwist = true)
+        }
+        val scenes = StoryAndJsonEngine.buildCartoonScenesFromStory(
+            cleanTitle, cleanScript, leadCharacterId, defaultBgId, cameraMove
+        )
+        _project.value = _project.value.copy(
+            id = UUID.randomUUID().toString(),
+            title = cleanTitle,
+            mode = VideoMode.CARTOON_2D,
+            aspectRatio = ratio,
+            subtitleEnabled = subtitles,
+            voiceoverEnabled = voiceover,
+            cartoonScenes = scenes
+        )
+        _playTimeSec.value = 0f
+        _selectedSceneIdx.value = 0
+        navigateTo(StudioRoute.PREVIEW)
+        play()
+    }
+
+    fun applyTextMotionScript(
+        title: String,
+        script: String,
+        theme: TextMotionTheme,
+        ratio: AspectRatio,
+        sceneDuration: Float
+    ) {
+        val parsed = StoryAndJsonEngine.parseTextMotionScript(script, sceneDuration)
+        if (parsed.isEmpty()) {
+            showToast("Add at least one script line")
+            return
+        }
+        val s = settings.value
+        _project.value = _project.value.copy(
+            title = title.ifBlank { theme.title },
+            mode = VideoMode.TEXT_MOTION,
+            aspectRatio = ratio,
+            subtitleEnabled = s.defaultSubtitles,
+            voiceoverEnabled = s.defaultVoiceover,
+            voiceoverSpeed = s.defaultVoiceoverSpeed,
+            textMotionTheme = theme,
+            textMotionScenes = parsed
+        )
+        _playTimeSec.value = 0f
+        _selectedSceneIdx.value = 0
+    }
+
+    fun applyJsonToVideo(rawJson: String): Boolean {
+        return try {
+            val parsed = StoryAndJsonEngine.parseJsonToProject(rawJson, settings.value.defaultRatio)
+            val s = settings.value
+            _project.value = parsed.copy(
+                subtitleEnabled = s.defaultSubtitles,
+                voiceoverEnabled = s.defaultVoiceover,
+                voiceoverSpeed = s.defaultVoiceoverSpeed
+            )
+            _playTimeSec.value = 0f
+            _selectedSceneIdx.value = 0
+            _audioAnalysis.value = null
+            _lastExportedMp4.value = null
+            showToast("Built ${parsed.sceneCount} scenes from JSON")
+            navigateTo(if (parsed.mode == VideoMode.TEXT_MOTION) StudioRoute.TEXT_MOTION else StudioRoute.PREVIEW)
+            play()
+            true
+        } catch (e: Exception) {
+            showToast("JSON Error: ${e.message ?: "Check JSON format"}")
+            false
+        }
+    }
+
+    fun saveCurrentProject() {
+        viewModelScope.launch {
+            repo.saveProject(_project.value)
+            showToast("Project saved locally")
+        }
+    }
+
+    fun openSavedProject(proj: ProjectDocument) {
+        pause()
+        _project.value = proj
+        _playTimeSec.value = 0f
+        _selectedSceneIdx.value = 0
+        proj.audioPath?.let { path ->
+            val f = File(path)
+            if (f.exists()) {
+                viewModelScope.launch {
+                    _audioAnalysis.value = audioEngine.analyzeAudioWav(f)
+                }
+            }
+        }
+        navigateTo(if (proj.mode == VideoMode.TEXT_MOTION) StudioRoute.TEXT_MOTION else StudioRoute.PREVIEW)
+    }
+
+    fun deleteSavedProject(id: String) {
+        viewModelScope.launch {
+            repo.deleteProject(id)
+            showToast("Project deleted")
+        }
+    }
+
+    fun saveCustomCharacter(rig: CharacterRig) {
+        viewModelScope.launch {
+            repo.saveCustomCharacter(rig)
+            showToast("Saved character ${rig.name}")
+        }
+    }
+
+    fun deleteCustomCharacter(id: String) {
+        viewModelScope.launch {
+            repo.deleteCustomCharacter(id)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // AUDIO STUDIO & VOICEOVER SCRIPT ACTIONS (NO MUSIC SYSTEM)
+    // -------------------------------------------------------------------------
+
+    fun startVoiceRecording() {
+        val dir = File(getApplication<Application>().filesDir, "audio").apply { mkdirs() }
+        val file = File(dir, "rec_${System.currentTimeMillis()}.wav")
+        activeRecordingFile = file
+        if (audioEngine.startRecordingWav(file)) {
+            _isRecording.value = true
+            showToast("Recording voiceover...")
+        } else {
+            showToast("Microphone permission required")
+        }
+    }
+
+    fun stopVoiceRecording() {
+        audioEngine.stopRecording()
+        _isRecording.value = false
+        val file = activeRecordingFile ?: return
+        viewModelScope.launch {
+            delay(180L)
+            if (file.exists() && file.length() > 44) {
+                attachAudioFile(file, "Recorded Voiceover")
+            }
+        }
+    }
+
+    fun importAudioUri(uri: Uri) {
+        viewModelScope.launch {
+            showToast("Importing audio...")
+            val wav = audioEngine.importAudioUriToWav(uri)
+            if (wav != null) {
+                attachAudioFile(wav, uri.lastPathSegment?.substringAfterLast('/') ?: "Imported Audio")
+            } else {
+                showToast("Could not decode audio file")
+            }
+        }
+    }
+
+    private suspend fun attachAudioFile(file: File, name: String) {
+        val analysis = audioEngine.analyzeAudioWav(file)
+        _audioAnalysis.value = analysis
+        _project.update {
+            it.copy(audioPath = file.absolutePath, audioName = name)
+        }
+        showToast("Audio attached (${String.format("%.1fs", analysis.durationSec)})")
+    }
+
+    fun removeAttachedAudio() {
+        audioEngine.stopPlayback()
+        _audioAnalysis.value = null
+        _project.update { it.copy(audioPath = null, audioName = null, audioOffsetSec = 0f) }
+        showToast("Audio removed")
+    }
+
+    fun applyAudioEffect(normalize: Boolean = false, noiseGate: Boolean = false, trimSilence: Boolean = false) {
+        val path = _project.value.audioPath ?: return
+        val file = File(path)
+        if (!file.exists()) return
+        viewModelScope.launch {
+            val processed = audioEngine.processWavEffect(
+                file,
+                normalize = normalize,
+                noiseGate = noiseGate,
+                trimSilence = trimSilence,
+                pitchShift = _project.value.voicePitch,
+                speedScale = _project.value.voiceoverSpeed
+            )
+            attachAudioFile(processed, "${_project.value.audioName ?: "Voice"} (Processed)")
+        }
+    }
+
+    fun syncScenesToAudioDuration() {
+        val analysis = _audioAnalysis.value ?: return
+        val audioDur = analysis.durationSec
+        if (audioDur < 1f) return
+        val proj = _project.value
+        val curTotal = proj.totalDurationSec.coerceAtLeast(1f)
+        val factor = (audioDur / curTotal).coerceIn(0.4f, 3.0f)
+
+        pushUndo()
+        if (proj.mode == VideoMode.CARTOON_2D) {
+            val updated = proj.cartoonScenes.map { it.copy(durationSec = (it.durationSec * factor).coerceIn(1.5f, 18f)) }
+            _project.value = proj.copy(cartoonScenes = updated)
+        } else {
+            val updated = proj.textMotionScenes.map { it.copy(durationSec = (it.durationSec * factor).coerceIn(1.5f, 15f)) }
+            _project.value = proj.copy(textMotionScenes = updated)
+        }
+        showToast("Scenes synced to ${String.format("%.1fs", audioDur)} audio")
+    }
+
+    fun buildAudioToVideo(uri: Uri?, title: String, transcript: String, speakerCount: Int, ratio: AspectRatio) {
+        viewModelScope.launch {
+            val wavFile = if (uri != null) {
+                audioEngine.importAudioUriToWav(uri)
+            } else {
+                _project.value.audioPath?.let { File(it) }?.takeIf { it.exists() }
+            }
+            if (wavFile == null) {
+                showToast("Please select or record an audio file first")
+                return@launch
+            }
+            val analysis = audioEngine.analyzeAudioWav(wavFile, speakerCount)
+            _audioAnalysis.value = analysis
+            val newProj = audioEngine.buildAudioToVideoProject(
+                title = title,
+                transcript = transcript,
+                wavPath = wavFile.absolutePath,
+                wavName = wavFile.name,
+                analysis = analysis,
+                ratio = ratio
+            )
+            _project.value = newProj
+            _playTimeSec.value = 0f
+            _selectedSceneIdx.value = 0
+            showToast("Generated ${newProj.sceneCount} lip-synced scenes")
+            navigateTo(StudioRoute.PREVIEW)
+            play()
+        }
+    }
+
+    /**
+     * Synthesizes emotion-paced slower TTS voiceover for the active project (or custom script)
+     * and attaches it as a real WAV track.
+     */
+    fun generateVoiceoverAudioFromScript() {
+        if (_isSynthesizingVoice.value) return
+        viewModelScope.launch {
+            _isSynthesizingVoice.value = true
+            val proj = _project.value
+            val clean = StoryAndJsonEngine.buildCleanVoiceoverScript(proj)
+            if (StoryAndJsonEngine.containsBanglaScript(clean) && !audioEngine.isBanglaTtsAvailable()) {
+                showToast("Synthesizing Bangla voiceover (verify Android Bangla TTS voice if silent)")
+            } else {
+                showToast("Generating emotion-paced slower voiceover...")
+            }
+            val wav = audioEngine.synthesizeProjectVoiceoverWav(proj)
+            _isSynthesizingVoice.value = false
+            if (wav != null && wav.exists()) {
+                attachAudioFile(wav, "Emotion Voiceover (Slower)")
+            } else {
+                showToast("Device TTS voice engine unavailable")
+            }
+        }
+    }
+
+    fun generateVoiceoverAudioFromRawText(rawText: String) {
+        if (_isSynthesizingVoice.value) return
+        if (rawText.isBlank()) {
+            showToast("Enter or paste voiceover text first")
+            return
+        }
+        viewModelScope.launch {
+            _isSynthesizingVoice.value = true
+            val proj = _project.value
+            if (StoryAndJsonEngine.containsBanglaScript(rawText) && !audioEngine.isBanglaTtsAvailable()) {
+                showToast("Synthesizing Bangla script (verify Android Bangla TTS voice if silent)")
+            } else {
+                showToast("Synthesizing custom emotion voiceover...")
+            }
+            val wav = audioEngine.synthesizeCustomScriptWav(
+                rawText = rawText,
+                baseSpeed = proj.voiceoverSpeed,
+                basePitch = proj.voicePitch,
+                preset = proj.voiceTonePreset
+            )
+            _isSynthesizingVoice.value = false
+            if (wav != null && wav.exists()) {
+                attachAudioFile(wav, "Custom Voiceover (Slower)")
+            } else {
+                showToast("Could not synthesize audio for this script")
+            }
+        }
+    }
+
+    fun buildVideoFromVoiceoverText(rawText: String) {
+        if (rawText.isBlank()) {
+            showToast("Enter or paste script text first")
+            return
+        }
+        val built = StoryAndJsonEngine.convertRawTextToCartoonProject(
+            title = "",
+            rawText = rawText,
+            ratio = _project.value.aspectRatio
+        )
+        val s = settings.value
+        _project.value = built.copy(
+            subtitleEnabled = s.defaultSubtitles,
+            voiceoverEnabled = s.defaultVoiceover
+        )
+        _playTimeSec.value = 0f
+        _selectedSceneIdx.value = 0
+        showToast("Built ${built.sceneCount} auto-detected scenes")
+        navigateTo(StudioRoute.PREVIEW)
+        play()
+    }
+
+    fun previewEmotionVoiceoverLine(text: String, emotion: CharacterEmotion) {
+        val proj = _project.value
+        if (StoryAndJsonEngine.containsBanglaScript(text) && !audioEngine.isBanglaTtsAvailable()) {
+            showToast("Speaking Bangla via system TTS (install Bangla voice pack in Android Settings if needed)")
+        }
+        audioEngine.speakLineWithEmotion(
+            text, emotion, proj.voiceoverSpeed, proj.voicePitch, proj.voiceTonePreset
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // EXPORT (MP4 VIDEO, PNG THUMBNAIL, SRT CAPTIONS, PROJECT JSON)
+    // -------------------------------------------------------------------------
+
+    fun exportMp4(quality: ExportQuality) {
+        if (_isExporting.value) return
+        pause()
+        viewModelScope.launch {
+            _isExporting.value = true
+            _exportProgress.value = 0.02f
+            _exportStatus.value = "Preparing video & voiceover..."
+            try {
+                val proj = _project.value
+                var audioFile = proj.audioPath?.let { File(it) }?.takeIf { it.exists() }
+                if (audioFile == null && proj.voiceoverEnabled) {
+                    _exportStatus.value = "Synthesizing slower emotional voiceover..."
+                    audioFile = audioEngine.synthesizeProjectVoiceoverWav(proj) { p ->
+                        _exportProgress.value = p * 0.25f
+                    }
+                }
+                val outMp4 = Mp4VideoExporter.exportProjectToMp4(
+                    context = getApplication(),
+                    project = proj,
+                    customCharacters = customCharacters.value,
+                    quality = quality,
+                    wavAudioFile = audioFile
+                ) { frac, msg ->
+                    _exportProgress.value = if (proj.audioPath == null && proj.voiceoverEnabled) 0.25f + frac * 0.75f else frac
+                    _exportStatus.value = msg
+                }
+                _lastExportedMp4.value = outMp4
+                _exportStatus.value = "Ready: ${outMp4.name} (${outMp4.length() / 1024} KB)"
+                showToast("MP4 Video exported!")
+            } catch (e: Exception) {
+                _exportStatus.value = "Export failed: ${e.message}"
+                showToast("Export error: ${e.message}")
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun shareFile(file: File, mimeType: String, title: String) {
+        val ctx = getApplication<Application>()
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, title).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(chooser)
+    }
+
+    fun exportAndShareThumbnail() {
+        viewModelScope.launch {
+            val file = Mp4VideoExporter.exportThumbnailPng(
+                getApplication(), _project.value, customCharacters.value, _playTimeSec.value
+            )
+            shareFile(file, "image/png", "${_project.value.title} Thumbnail")
+        }
+    }
+
+    fun exportAndShareSrt() {
+        viewModelScope.launch {
+            val srt = StoryAndJsonEngine.buildSrtSubtitles(_project.value)
+            val dir = File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
+            val file = File(dir, "captions_${System.currentTimeMillis()}.srt")
+            withContext(Dispatchers.IO) { file.writeText(srt) }
+            shareFile(file, "text/plain", "${_project.value.title} Subtitles (.srt)")
+        }
+    }
+
+    fun exportAndShareProjectJson() {
+        viewModelScope.launch {
+            val json = StoryAndJsonEngine.serializeProject(_project.value)
+            val dir = File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
+            val file = File(dir, "project_${System.currentTimeMillis()}.json")
+            withContext(Dispatchers.IO) { file.writeText(json) }
+            shareFile(file, "application/json", "${_project.value.title} Project (.json)")
+        }
+    }
+
+    fun copyToClipboard(label: String, text: String, toastMsg: String) {
+        val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        showToast(toastMsg)
+    }
+
+    fun openExternalUrl(url: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            getApplication<Application>().startActivity(intent)
+        }.onFailure {
+            showToast("Could not open browser")
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // SETTINGS UPDATES
+    // -------------------------------------------------------------------------
+
+    fun setDarkTheme(v: Boolean) = viewModelScope.launch { repo.setDarkTheme(v) }
+    fun setDefaultSubtitles(v: Boolean) = viewModelScope.launch { repo.setDefaultSubtitles(v) }
+    fun setDefaultVoiceover(v: Boolean) = viewModelScope.launch { repo.setDefaultVoiceover(v) }
+    fun setDefaultRatio(r: AspectRatio) = viewModelScope.launch { repo.setDefaultRatio(r) }
+    fun setDefaultVoiceSpeed(s: Float) = viewModelScope.launch { repo.setDefaultVoiceSpeed(s) }
+
+    override fun onCleared() {
+        super.onCleared()
+        pause()
+        audioEngine.release()
+    }
+}
