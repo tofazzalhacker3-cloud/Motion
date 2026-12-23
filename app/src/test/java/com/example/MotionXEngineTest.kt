@@ -183,4 +183,101 @@ class MotionXEngineTest {
         assertTrue(prompt.contains("Natural Bangla"))
         assertTrue(prompt.contains("সততার খাতা"))
     }
+
+    @Test
+    fun catalogCoverage_matchesHtmlCharactersAnd42Backgrounds() {
+        assertTrue("Expected 38+ HTML cast characters", MotionXCatalog.characters.size >= 38)
+        assertTrue("Expected 42+ HTML backgrounds", MotionXCatalog.backgrounds.size >= 42)
+        assertTrue(MotionXCatalog.backgrounds.any { it.id == "motherhouse" })
+        assertTrue(MotionXCatalog.backgrounds.any { it.id == "policestation" })
+        assertTrue(MotionXCatalog.backgrounds.any { it.id == "agrioffice" })
+        assertTrue(MotionXCatalog.backgrounds.any { it.id == "super" })
+        assertTrue(MotionXCatalog.backgrounds.any { it.id == "union" })
+        assertTrue(MotionXCatalog.characters.any { it.id == "shashuri" })
+        assertTrue(MotionXCatalog.characters.any { it.id == "rickshaw" })
+        assertTrue(MotionXCatalog.characters.any { it.id == "imam" })
+    }
+
+    @Test
+    fun autoBackgroundContinuity_andMultiActorAndMotionGraphics_workCleanly() {
+        val script = """
+            হাসপাতালে ডাক্তার সাহেব এবং মিনা কথা বলছেন।
+            রফি: চিন্তা করবেন না, আমরা ৫০০০ টাকা জমার বয়ামে রেখেছি!
+            ডাক্তার: এখন সময়মতো ওষুধ নিন এবং হোয়াটসঅ্যাপ মেসেজ দেখুন।
+        """.trimIndent()
+
+        val project = StoryAndJsonEngine.convertRawTextToCartoonProject("Hospital Care", script)
+        assertEquals(3, project.cartoonScenes.size)
+
+        // Scene 0 detects hospital and multi-cast
+        assertEquals("hospital", project.cartoonScenes[0].bgId)
+        assertTrue(project.cartoonScenes[0].actors.size >= 2)
+
+        // Scene 1 has no new explicit place -> continues hospital from Scene 0! + auto detects Savings Jar panel
+        assertEquals("hospital", project.cartoonScenes[1].bgId)
+        assertEquals(MotionPanelKind.JAR, project.cartoonScenes[1].motionGraphic?.kind)
+
+        // Scene 2 triggers phone mockup card for WhatsApp message
+        assertEquals("hospital", project.cartoonScenes[2].bgId)
+        assertEquals(true, project.cartoonScenes[2].motionGraphic?.isPhoneMockup)
+    }
+
+    @Test
+    fun rendererSmokeTest_rendersAllBackgroundsCharactersActionsDancesAndTextMotionThemes() {
+        val bmp = android.graphics.Bitmap.createBitmap(720, 1280, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+
+        // Render all 42 backgrounds & all characters paired
+        MotionXCatalog.backgrounds.forEachIndexed { idx, bg ->
+            val rig = MotionXCatalog.characters[idx % MotionXCatalog.characters.size]
+            val act = CharacterAction.entries[idx % CharacterAction.entries.size]
+            val dance = DanceStyle.entries[idx % DanceStyle.entries.size]
+            val doc = ProjectDocument(
+                title = bg.name,
+                mode = VideoMode.CARTOON_2D,
+                aspectRatio = AspectRatio.RATIO_9_16,
+                cartoonScenes = listOf(
+                    CartoonScene(
+                        speaker = rig.name,
+                        text = "Testing ${bg.name} with ${rig.name}!",
+                        bgId = bg.id,
+                        timeLabel = "Evening",
+                        locationLabel = bg.name,
+                        bigCallout = "৳1,500!",
+                        motionGraphic = MotionGraphicCard(
+                            panelTitle = "Summary",
+                            moneyBadge = "৳1,500",
+                            kind = MotionPanelKind.entries[idx % MotionPanelKind.entries.size]
+                        ),
+                        actors = listOf(
+                            ActorSpec(rig.id, rig.name, 0.38f, action = act, emotion = CharacterEmotion.HAPPY, danceStyle = dance),
+                            ActorSpec("mina", "Mina", 0.68f, action = CharacterAction.CLAP, facingLeft = true)
+                        ),
+                        animals = if (idx % 2 == 0) listOf("cow", "chicken") else listOf("cockroach"),
+                        vehicles = if (idx % 2 == 0) listOf("rickshaw") else listOf("boat")
+                    )
+                )
+            )
+            MotionXRenderer.drawFrame(canvas, 720, 1280, doc, 1.4f, emptyList(), 0.55f)
+        }
+
+        // Render all Text Motion themes & Golden Stick metaphors
+        TextMotionTheme.entries.forEach { theme ->
+            val tmDoc = ProjectDocument(
+                title = theme.title,
+                mode = VideoMode.TEXT_MOTION,
+                textMotionTheme = theme,
+                textMotionScenes = listOf(
+                    TextMotionScene(type = TextMotionBlockType.HOOK, label = "TIP", title = "Build Daily Habits", highlight = "DAILY"),
+                    TextMotionScene(type = TextMotionBlockType.STICK, title = "Deep Roots", iconHint = "roots", subtitle = "Water your roots daily"),
+                    TextMotionScene(type = TextMotionBlockType.STICK, title = "Cross the Gap", iconHint = "bridge", subtitle = "Step across courageously"),
+                    TextMotionScene(type = TextMotionBlockType.CTA, title = "Start Now", highlight = "GO")
+                )
+            )
+            MotionXRenderer.drawFrame(canvas, 720, 1280, tmDoc, 1.2f)
+            MotionXRenderer.drawFrame(canvas, 720, 1280, tmDoc, 5.2f)
+            MotionXRenderer.drawFrame(canvas, 720, 1280, tmDoc, 9.0f)
+        }
+        bmp.recycle()
+    }
 }

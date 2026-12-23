@@ -73,6 +73,36 @@ enum class CharacterEmotion(
     }
 }
 
+enum class DanceStyle(val id: String, val label: String) {
+    FREESTYLE("freestyle", "Freestyle"),
+    HIPHOP("hiphop", "Hip-Hop"),
+    CLASSICAL("classical", "Classical"),
+    FOLK("folk", "Folk"),
+    SALSA("salsa", "Salsa"),
+    BREAK("break", "Breakdance"),
+    ROBOT("robot", "Robot"),
+    BELLY("belly", "Wave");
+
+    companion object {
+        fun fromString(raw: String?): DanceStyle? {
+            val orig = raw?.trim().orEmpty()
+            val s = orig.lowercase()
+            if (s.isBlank()) return null
+            return entries.firstOrNull { it.id == s } ?: when {
+                "hip" in s || "হিপহপ" in orig -> HIPHOP
+                "class" in s || "mudra" in s || "শাস্ত্রীয়" in orig || "মুদ্রা" in orig || "কথক" in orig -> CLASSICAL
+                "folk" in s || "লোকনাচ" in orig || "বাউল" in orig -> FOLK
+                "salsa" in s || "সালসা" in orig -> SALSA
+                "break" in s || "ব্রেক" in orig -> BREAK
+                "robot" in s || "রোবট" in orig -> ROBOT
+                "belly" in s || "বেলি" in orig || "নাগিন" in orig -> BELLY
+                "free" in s || "ফ্রিস্টাইল" in orig -> FREESTYLE
+                else -> null
+            }
+        }
+    }
+}
+
 enum class CharacterAction(val id: String, val label: String) {
     IDLE("idle", "Stand"),
     TALK("talk", "Speak"),
@@ -89,16 +119,46 @@ enum class CharacterAction(val id: String, val label: String) {
     PHONE("phone", "Phone"),
     WRITE("write", "Write"),
     EAT("eat", "Eat"),
+    DRINK("drink", "Drink"),
     SLEEP("sleep", "Sleep"),
     PRAY("pray", "Pray"),
     BEG("beg", "Plead"),
-    FIGHT("fight", "Action");
+    FIGHT("fight", "Action"),
+    DANCE("dance", "Dance"),
+    CLAP("clap", "Clap"),
+    SHOCK("shock", "Shock"),
+    COUNT("count", "Count Cash"),
+    HIPS("hips", "Hands on Hips"),
+    CROSSED("crossed", "Arms Crossed"),
+    KNEEL("kneel", "Kneel"),
+    CLIMB("climb", "Climb"),
+    BLESS("bless", "Bless"),
+    HUG("hug", "Hug"),
+    HANDSHAKE("handshake", "Handshake"),
+    JUMP("jump", "Jump"),
+    GIVE("give", "Offer"),
+    CROUCH("crouch", "Crouch");
 
     companion object {
         fun fromString(raw: String?): CharacterAction {
             val orig = raw?.trim() ?: return IDLE
             val s = orig.lowercase()
             return entries.firstOrNull { it.id == s } ?: when {
+                "dance" in s || "নাচ" in orig || "ড্যান্স" in orig -> DANCE
+                "clap" in s || "হাততালি" in orig || "তালি" in orig -> CLAP
+                "shock" in s || "চমকে" in orig || "আঁতকে" in orig -> SHOCK
+                "count" in s || "গুন" in orig -> COUNT
+                "hips" in s || "কোমরে হাত" in orig -> HIPS
+                "cross" in s || "হাত বাঁধ" in orig -> CROSSED
+                "kneel" in s || "হাঁটু" in orig -> KNEEL
+                "climb" in s || "বেয়ে" in orig || "গাছে চড়" in orig -> CLIMB
+                "bless" in s || "মাথায় হাত" in orig || "আশীর্বাদ" in orig -> BLESS
+                "hug" in s || "জড়িয়ে" in orig || "কোলাকুলি" in orig -> HUG
+                "shake" in s || "হ্যান্ডশেক" in orig || "করমর্দন" in orig -> HANDSHAKE
+                "jump" in s || "লাফ" in orig -> JUMP
+                "give" in s || "offer" in s || "দেওয়া" in orig -> GIVE
+                "crouch" in s || "squat" in s || "উবু" in orig -> CROUCH
+                "drink" in s || "sip" in s || "tea" in s || "পান" in orig || "চা খা" in orig -> DRINK
                 "talk" in s || "speak" in s || "say" in s || "কথা" in orig || "বলা" in orig -> TALK
                 "walk" in s || "step" in s || "stroll" in s || "হাঁটা" in orig || "হাঁট" in orig -> WALK
                 "run" in s || "sprint" in s || "chase" in s || "দৌড়" in orig || "দৌড়" in orig -> RUN
@@ -107,16 +167,16 @@ enum class CharacterAction(val id: String, val label: String) {
                 "cry" in s || "weep" in s || "sob" in s || "কান্না" in orig || "কাঁদ" in orig -> CRY
                 "think" in s || "ponder" in s || "ভাবা" in orig || "চিন্তা" in orig -> THINK
                 "point" in s || "show" in s || "দেখা" in orig || "ইশারা" in orig -> POINT
-                "wave" in s || "greet" in s || "বিদায়" in orig || "হাত নাড়" in orig -> WAVE
-                "work" in s || "fix" in s || "build" in s || "কাজ" in orig -> WORK
+                "wave" in s || "salam" in s || "greet" in s || "বিদায়" in orig || "হাত নাড়" in orig || "সালাম" in orig -> WAVE
+                "work" in s || "fix" in s || "build" in s || "cook" in s || "কাজ" in orig -> WORK
                 "carry" in s || "hold" in s || "lift" in s || "বই" in orig || "নেওয়া" in orig || "ধরা" in orig -> CARRY
                 "phone" in s || "call" in s || "text" in s || "ফোন" in orig || "কল" in orig -> PHONE
-                "write" in s || "study" in s || "book" in s || "লেখা" in orig || "পড়া" in orig || "পড়া" in orig -> WRITE
-                "eat" in s || "tea" in s || "drink" in s || "খাওয়া" in orig || "চা" in orig -> EAT
+                "write" in s || "study" in s || "book" in s || "read" in s || "লেখা" in orig || "পড়া" in orig || "পড়া" in orig -> WRITE
+                "eat" in s || "food" in s || "খাওয়া" in orig || "ভাত" in orig -> EAT
                 "sleep" in s || "rest" in s || "ঘুম" in orig || "বিশ্রাম" in orig -> SLEEP
-                "pray" in s || "bless" in s || "দোয়া" in orig || "দোয়া" in orig || "প্রার্থনা" in orig -> PRAY
+                "pray" in s || "dua" in s || "দোয়া" in orig || "দোয়া" in orig || "প্রার্থনা" in orig -> PRAY
                 "beg" in s || "plead" in s || "অনুরোধ" in orig || "মিনতি" in orig -> BEG
-                "fight" in s || "kick" in s || "punch" in s || "লড়াই" in orig || "লড়াই" in orig -> FIGHT
+                "fight" in s || "kick" in s || "punch" in s || "লড়াই" in orig || "লড়াই" in orig || "মারামারি" in orig -> FIGHT
                 else -> IDLE
             }
         }
@@ -209,16 +269,55 @@ enum class TimeOfDay(val id: String, val label: String) {
     RAIN("rain", "Rainy Mood")
 }
 
+enum class HairStyle(val id: String, val label: String) {
+    AUTO("auto", "Auto"),
+    SPIKY("spiky", "Spiky"),
+    SIDE("side", "Side Part"),
+    BUN("bun", "Classic Bun"),
+    PONYTAIL("ponytail", "Ponytail"),
+    LONG("long", "Long Wave"),
+    BRAID("braid", "Braided"),
+    CURLY("curly", "Curly"),
+    SHORT("short", "Short Trim"),
+    CAP("cap", "Cap / Hat"),
+    BALD("bald", "Clean Bald")
+}
+
+enum class ClothingPattern(val id: String, val label: String) {
+    NONE("none", "Solid"),
+    CHECK("check", "Woven Check"),
+    STRIPES("stripes", "Striped"),
+    DOTS("dots", "Polka Dots")
+}
+
 enum class OutfitKind(val id: String, val label: String) {
     SHIRT("shirt", "Casual Shirt"),
     JACKET("jacket", "Studio Jacket"),
     DRESS("dress", "Classic Dress"),
-    TUNIC("tunic", "Traditional Tunic"),
+    SAREE("saree", "Traditional Saree"),
+    SALWAR("salwar", "Salwar Dupatta"),
+    FROCK("frock", "Child Frock"),
+    TUNIC("tunic", "Panjabi Tunic"),
+    LUNGI("lungi", "Checked Lungi"),
+    VEST("vest", "Panjabi & Vest"),
     UNIFORM("uniform", "School Uniform"),
-    COAT("coat", "Doctor / Lab Coat"),
+    COAT("coat", "Doctor / Coat"),
     APRONS("apron", "Shop Apron"),
     HOODIE("hoodie", "Modern Hoodie"),
     SUIT("suit", "Formal Suit")
+}
+
+enum class MotionPanelKind(val id: String) {
+    AUTO("auto"),
+    NOTEBOOK("notebook"),
+    JAR("jar"),
+    ENVELOPE("envelope"),
+    CHART("chart"),
+    CALENDAR("calendar"),
+    BILL("bill"),
+    MONEY("money"),
+    COMPARISON("comparison"),
+    RULES("rules")
 }
 
 data class CharacterRig(
@@ -229,12 +328,27 @@ data class CharacterRig(
     val isElder: Boolean = false,
     val isChild: Boolean = false,
     val outfitKind: OutfitKind = OutfitKind.SHIRT,
-    val skinColor: Color = Color(0xFFD89D72),
-    val hairColor: Color = Color(0xFF1F1D2B),
-    val shirtColor: Color = Color(0xFF3B82F6),
-    val pantsColor: Color = Color(0xFF1E293B),
+    val skinColor: Color = Color(0xFFF0B48C),
+    val hairColor: Color = Color(0xFF17202B),
+    val shirtColor: Color = Color(0xFF2F7DF6),
+    val pantsColor: Color = Color(0xFF263238),
     val hasGlasses: Boolean = false,
-    val hasCap: Boolean = false
+    val hasCap: Boolean = false,
+    val hairStyle: HairStyle = HairStyle.AUTO,
+    val secondaryColor: Color = Color(0xFFFFD54F),
+    val shoeColor: Color = Color(0xFF37474F),
+    val blouseColor: Color? = null,
+    val lungiColor: Color? = null,
+    val vestColor: Color? = null,
+    val pattern: ClothingPattern = ClothingPattern.NONE,
+    val hasBeard: Boolean = false,
+    val hasMoustache: Boolean = false,
+    val hasTie: Boolean = false,
+    val hasStethoscope: Boolean = false,
+    val hasMask: Boolean = false,
+    val buildFactor: Float = 1.0f,
+    val scaleFactor: Float = 1.0f,
+    val defaultDanceStyle: DanceStyle = DanceStyle.FREESTYLE
 )
 
 data class ActorSpec(
@@ -245,7 +359,8 @@ data class ActorSpec(
     val scale: Float = 1.0f,
     val action: CharacterAction = CharacterAction.IDLE,
     val emotion: CharacterEmotion = CharacterEmotion.NORMAL,
-    val facingLeft: Boolean = false
+    val facingLeft: Boolean = false,
+    val danceStyle: DanceStyle? = null
 )
 
 data class BackgroundSpec(
@@ -266,7 +381,12 @@ data class MotionGraphicCard(
     val panelTitle: String = "",
     val rows: List<Triple<String, String, String>> = emptyList(),
     val checklist: List<String> = emptyList(),
-    val chartValues: List<Pair<String, Float>> = emptyList()
+    val chartValues: List<Pair<String, Float>> = emptyList(),
+    val kind: MotionPanelKind = MotionPanelKind.AUTO,
+    val panelColorHex: Long = 0xFF2E7D5BL,
+    val isPhoneMockup: Boolean = false,
+    val phoneBigNumber: String = "",
+    val phoneLines: List<String> = emptyList()
 )
 
 data class CartoonScene(
@@ -288,7 +408,13 @@ data class CartoonScene(
     val vehicles: List<String> = emptyList(),
     val sticker: String = "",
     val timeOfDay: TimeOfDay = TimeOfDay.DAY,
-    val motionGraphic: MotionGraphicCard? = null
+    val motionGraphic: MotionGraphicCard? = null,
+    val timeLabel: String = "",
+    val locationLabel: String = "",
+    val bigCallout: String = "",
+    val bigCalloutColor: Long = 0xFFB03A2EL,
+    val showSpeechBubble: Boolean = true,
+    val danceStyle: DanceStyle? = null
 ) {
     val spokenLine: String
         get() = voiceText.ifBlank { text }.trim()
@@ -429,7 +555,8 @@ data class TextMotionScene(
     val subtitle: String = "",
     val emotion: CharacterEmotion = CharacterEmotion.NORMAL,
     val items: List<String> = emptyList(),
-    val durationSec: Float = 3.6f
+    val durationSec: Float = 3.6f,
+    val iconHint: String = ""
 ) {
     val spokenLine: String
         get() = subtitle.ifBlank { title }.trim()

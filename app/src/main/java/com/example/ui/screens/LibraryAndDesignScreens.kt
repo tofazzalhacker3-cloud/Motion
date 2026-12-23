@@ -123,10 +123,11 @@ fun CharacterDesignerScreen(
     var outfitKind by remember { mutableStateOf(OutfitKind.JACKET) }
     var shirtColor by remember { mutableStateOf(Color(0xFF2563EB)) }
     var skinColor by remember { mutableStateOf(Color(0xFFD69A70)) }
+    var hairStyle by remember { mutableStateOf(HairStyle.AUTO) }
     var hasGlasses by remember { mutableStateOf(false) }
     var hasCap by remember { mutableStateOf(false) }
 
-    val previewRig = remember(name, role, isFemale, isChild, outfitKind, shirtColor, skinColor, hasGlasses, hasCap) {
+    val previewRig = remember(name, role, isFemale, isChild, outfitKind, hairStyle, shirtColor, skinColor, hasGlasses, hasCap) {
         CharacterRig(
             id = "preview_rig",
             name = name.ifBlank { "Character" },
@@ -134,6 +135,7 @@ fun CharacterDesignerScreen(
             isFemale = isFemale,
             isChild = isChild,
             outfitKind = outfitKind,
+            hairStyle = hairStyle,
             skinColor = skinColor,
             shirtColor = shirtColor,
             hasGlasses = hasGlasses,
@@ -222,6 +224,21 @@ fun CharacterDesignerScreen(
                             selected = outfitKind == ok,
                             onClick = { outfitKind = ok },
                             label = { Text(ok.label) },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        )
+                    }
+                }
+
+                Text("Hair Style", style = MaterialTheme.typography.titleSmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HairStyle.entries.forEach { hs ->
+                        FilterChip(
+                            selected = hairStyle == hs,
+                            onClick = { hairStyle = hs },
+                            label = { Text(hs.label) },
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         )
                     }
