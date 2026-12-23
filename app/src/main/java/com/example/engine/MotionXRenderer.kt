@@ -136,8 +136,6 @@ object MotionXRenderer {
         // 3. Articulated Characters
         val charMap = (customCharacters + MotionXCatalog.characters).associateBy { it.id }
         val sortedActors = sc.actors.sortedBy { it.y }
-        var speakerX = w * 0.5f
-        var speakerColor = Color.rgb(37, 99, 235)
         for (actor in sortedActors) {
             val rig = charMap[actor.id] ?: MotionXCatalog.findCharacterByNameOrId(actor.name.ifBlank { actor.id })
             val isSpeaking = !sc.isTitleCard && (
@@ -149,10 +147,6 @@ object MotionXRenderer {
             val actorGroundY = groundY * actor.y.coerceIn(0.75f, 1.08f)
             val charH = unit * 0.50f
             val resolvedSpec = if (actor.danceStyle != null) actor else actor.copy(danceStyle = sc.danceStyle)
-            if (isSpeaking) {
-                speakerX = actorX
-                speakerColor = rig.shirtColor.toArgb()
-            }
             CharacterRenderer.drawCharacter(
                 canvas = canvas,
                 rig = rig,
@@ -182,8 +176,6 @@ object MotionXRenderer {
             sc.isTitleCard -> MotionGraphicsRenderer.drawTitleCardOverlay(canvas, w, h, sc.text, progress)
             sc.chapter.isNotBlank() -> MotionGraphicsRenderer.drawChapterBadge(canvas, w, h, sc.chapter)
             else -> {
-                MotionGraphicsRenderer.drawTopPills(canvas, w, h, sc)
-
                 if (sc.bigCallout.isNotBlank()) {
                     MotionGraphicsRenderer.drawBigCallout(canvas, w, h, sc.bigCallout, sc.bigCalloutColor.toInt(), progress)
                 }
@@ -192,14 +184,7 @@ object MotionXRenderer {
                     MotionGraphicsRenderer.drawMotionGraphicCard(canvas, w, h, mg, localT, dur)
                 }
 
-                val isDialogueSpeaker = !sc.speaker.equals("Narrator", true) && sc.speaker.isNotBlank()
-                if (isDialogueSpeaker && sc.showSpeechBubble) {
-                    MotionGraphicsRenderer.drawSpeechBubble(
-                        canvas, w, h, sc.speaker, speakerColor, sc.text, speakerX, progress
-                    )
-                }
-
-                if (project.subtitleEnabled && sc.text.isNotBlank() && (!isDialogueSpeaker || !sc.showSpeechBubble)) {
+                if (project.subtitleEnabled && sc.text.isNotBlank()) {
                     MotionGraphicsRenderer.drawSubtitle(canvas, w, h, sc.text, sc.speaker, project.subtitleStyle, progress)
                 }
             }

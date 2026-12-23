@@ -10,6 +10,7 @@ import android.media.MediaFormat
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.example.data.MotionXCatalog
@@ -59,6 +60,8 @@ class AudioStudioEngine(private val context: Context) {
     private var banglaLocale: Locale? = null
     private var lastAppliedLocale: Locale? = null
     private var mediaPlayer: MediaPlayer? = null
+    @Volatile
+    private var mediaPlayerPrepared = false
     private var audioRecord: AudioRecord? = null
     @Volatile
     private var isRecording = false
@@ -190,7 +193,12 @@ class AudioStudioEngine(private val context: Context) {
             val (clean, emotion, durSec) = item
             if (clean.isNotBlank()) {
                 val tempWav = File(context.cacheDir, "tts_seg_${index}_${System.nanoTime()}.wav")
-                val finalRate = (project.voiceoverSpeed * emotion.speechRateFactor * project.voiceTonePreset.speedMultiplier).coerceIn(0.48f, 1.45f)
+                val cleanWords = clean.split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
+                val wps = if (StoryAndJsonEngine.containsBanglaScript(clean)) 2.15f else 2.55f
+                val estBaseSec = cleanWords / wps
+                val fitFactor = (estBaseSec / (durSec * 0.88f).coerceAtLeast(0.6f)).coerceIn(0.68f, 1.32f)
+                val emotionRate = project.voiceoverSpeed * emotion.speechRateFactor * project.voiceTonePreset.speedMultiplier
+                val finalRate = (emotionRate * 0.45f + fitFactor * 0.55f).coerceIn(0.55f, 1.38f)
                 val finalPitch = (project.voicePitch * emotion.pitchFactor * project.voiceTonePreset.pitchMultiplier).coerceIn(0.60f, 1.50f)
 
                 selectTtsLanguageForText(engine, clean)
@@ -378,12 +386,38 @@ class AudioStudioEngine(private val context: Context) {
     // PLAYBACK (With Speed & Offset Sync)
     // -------------------------------------------------------------------------
 
+    fun getCurrentPositionSec(): Float? {
+        val mp = mediaPlayer ?: return null
+        if (!mediaPlayerPrepared) return null
+        return runCatching {
+            if (mp.isPlaying) mp.currentPosition / 1000f else null
+        }.getOrNull()
+    }
+
+    fun isAudioPlaying(): Boolean {
+        val mp = mediaPlayer ?: return false
+        if (!mediaPlayerPrepared) return false
+        return runCatching { mp.isPlaying }.getOrDefault(false)
+    }
+
+    fun resolveDisplayName(uri: Uri): String {
+        val queried = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
+        return queried?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.substringBefore('?')?.takeIf { it.isNotBlank() }
+            ?: "Uploaded Audio"
+    }
+
     fun playAudioFile(path: String, startSec: Float = 0f, playbackRate: Float = 1.0f, onComplete: () -> Unit = {}) {
         stopPlayback()
         val f = File(path)
         if (!f.exists()) return
         val mp = MediaPlayer()
         mediaPlayer = mp
+        mediaPlayerPrepared = false
         try {
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
@@ -393,7 +427,8 @@ class AudioStudioEngine(private val context: Context) {
             )
             mp.setDataSource(f.absolutePath)
             mp.prepare()
-            val seekMs = (startSec * 1000f).roundToInt().coerceIn(0, mp.duration.coerceAtLeast(1) - 1)
+            mediaPlayerPrepared = true
+            val seekMs = (startSec * 1000f).roundToInt().coerceIn(0, (mp.duration - 1).coerceAtLeast(0))
             mp.seekTo(seekMs)
             runCatching {
                 mp.playbackParams = mp.playbackParams.setSpeed(playbackRate.coerceIn(0.5f, 2.0f))
@@ -406,6 +441,7 @@ class AudioStudioEngine(private val context: Context) {
     }
 
     fun stopPlayback() {
+        mediaPlayerPrepared = false
         runCatching {
             mediaPlayer?.stop()
             mediaPlayer?.release()
@@ -436,12 +472,19 @@ class AudioStudioEngine(private val context: Context) {
                         break
                     }
                 }
-                if (audioTrackIdx < 0 || format == null) return@withContext null
+                if (audioTrackIdx < 0 || format == null) {
+                    return@withContext tryCopyRawWavFallback(uri, outFile)
+                }
 
                 extractor.selectTrack(audioTrackIdx)
-                val mime = format.getString(MediaFormat.KEY_MIME) ?: return@withContext null
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: return@withContext tryCopyRawWavFallback(uri, outFile)
                 var srcSampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                 var srcChannels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
+                var pcmEncoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                    format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                } else {
+                    AudioFormat.ENCODING_PCM_16BIT
+                }
 
                 codec = MediaCodec.createDecoderByType(mime)
                 codec.configure(format, null, null, 0)
@@ -478,6 +521,9 @@ class AudioStudioEngine(private val context: Context) {
                             if (newFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                                 srcChannels = newFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                             }
+                            if (newFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                pcmEncoding = newFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            }
                         }
                         outIdx >= 0 -> {
                             if (info.size > 0) {
@@ -496,27 +542,70 @@ class AudioStudioEngine(private val context: Context) {
                 }
 
                 val rawBytes = pcmStream.toByteArray()
-                val shortBuf = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                val totalSrcShorts = shortBuf.remaining()
-                val srcMonoFrames = totalSrcShorts / max(1, srcChannels)
-                val mono = ShortArray(srcMonoFrames)
-                for (i in 0 until srcMonoFrames) {
-                    var sum = 0
-                    for (c in 0 until srcChannels) {
-                        sum += shortBuf.get(i * srcChannels + c).toInt()
-                    }
-                    mono[i] = (sum / max(1, srcChannels)).toShort()
-                }
+                val mono = decodeRawPcmToMono16(rawBytes, srcChannels, pcmEncoding)
+                if (mono.isEmpty()) return@withContext tryCopyRawWavFallback(uri, outFile)
                 val resampled = resampleLinear(mono, srcSampleRate, SAMPLE_RATE)
                 writePcm16Wav(outFile, resampled, SAMPLE_RATE)
                 outFile
             } catch (_: Exception) {
-                null
+                tryCopyRawWavFallback(uri, outFile)
             } finally {
                 runCatching { codec?.stop(); codec?.release() }
                 runCatching { extractor.release() }
             }
         }
+
+    private fun decodeRawPcmToMono16(rawBytes: ByteArray, channels: Int, pcmEncoding: Int): ShortArray {
+        val ch = max(1, channels)
+        return when (pcmEncoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val fb = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                val frames = fb.remaining() / ch
+                ShortArray(frames) { i ->
+                    var sum = 0f
+                    for (c in 0 until ch) sum += fb.get(i * ch + c)
+                    ((sum / ch).coerceIn(-1f, 1f) * 32767f).roundToInt().toShort()
+                }
+            }
+            AudioFormat.ENCODING_PCM_8BIT -> {
+                val frames = rawBytes.size / ch
+                ShortArray(frames) { i ->
+                    var sum = 0
+                    for (c in 0 until ch) {
+                        val u = rawBytes[i * ch + c].toInt() and 0xFF
+                        sum += (u - 128) shl 8
+                    }
+                    (sum / ch).coerceIn(-32767, 32767).toShort()
+                }
+            }
+            else -> {
+                val sb = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                val frames = sb.remaining() / ch
+                ShortArray(frames) { i ->
+                    var sum = 0
+                    for (c in 0 until ch) sum += sb.get(i * ch + c).toInt()
+                    (sum / ch).toShort()
+                }
+            }
+        }
+    }
+
+    private fun tryCopyRawWavFallback(uri: Uri, outFile: File): File? {
+        return try {
+            val temp = File(context.cacheDir, "wav_raw_${System.nanoTime()}.wav")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(temp).use { output -> input.copyTo(output) }
+            } ?: return null
+            val mono = readWavAs44100Mono(temp)
+            temp.delete()
+            if (mono.isEmpty()) null else {
+                writePcm16Wav(outFile, mono, SAMPLE_RATE)
+                outFile
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     // -------------------------------------------------------------------------
     // AUDIO DSP: NORMALIZE, NOISE GATE, TRIM SILENCE, PITCH/SPEED EFFECT
@@ -590,53 +679,86 @@ class AudioStudioEngine(private val context: Context) {
     suspend fun analyzeAudioWav(wavFile: File, targetSpeakers: Int = 0): AudioAnalysisResult =
         withContext(Dispatchers.IO) {
             val pcm = readWavAs44100Mono(wavFile)
-            if (pcm.isEmpty()) {
-                return@withContext AudioAnalysisResult(0f, SAMPLE_RATE, emptyList(), emptyList())
-            }
-            val durationSec = pcm.size.toFloat() / SAMPLE_RATE.toFloat()
+            analyzePcmSamples(pcm, SAMPLE_RATE, targetSpeakers)
+        }
 
-            // Downsample waveform peaks to 120 bars for ultra-fast UI rendering
-            val barCount = 120
-            val chunk = max(1, pcm.size / barCount)
-            val peaks = (0 until barCount).map { b ->
-                val s0 = b * chunk
-                val s1 = min(pcm.size, s0 + chunk)
-                var maxAmp = 0
-                for (k in s0 until s1) {
-                    val v = abs(pcm[k].toInt())
-                    if (v > maxAmp) maxAmp = v
-                }
-                (maxAmp / 32768f).coerceIn(0.02f, 1f)
-            }
+    /**
+     * Pure deterministic audio analysis (callable from JVM unit tests without Android files):
+     * - 120-bar waveform peaks
+     * - 20Hz (50ms) smoothed RMS envelope for live lip-sync + energy-valley snapping
+     * - Adaptive noise-floor hysteresis VAD with micro-pause merging & click filtering
+     * - F0 pitch estimation & speaker clustering
+     */
+    fun analyzePcmSamples(pcm: ShortArray, sampleRate: Int = SAMPLE_RATE, targetSpeakers: Int = 0): AudioAnalysisResult {
+        if (pcm.isEmpty()) {
+            return AudioAnalysisResult(0f, sampleRate, emptyList(), emptyList(), emptyList(), 0.05f)
+        }
+        val durationSec = pcm.size.toFloat() / sampleRate.toFloat()
 
-            // 50ms RMS energy windows
-            val winSec = 0.05f
-            val winSamples = (winSec * SAMPLE_RATE).roundToInt()
-            val numWindows = max(1, pcm.size / winSamples)
-            val rms = FloatArray(numWindows)
-            var maxRms = 1e-5f
-            for (w in 0 until numWindows) {
-                var sumSq = 0.0
-                val base = w * winSamples
-                for (j in 0 until winSamples) {
-                    val v = pcm[base + j] / 32768.0
-                    sumSq += v * v
-                }
-                rms[w] = sqrt(sumSq / winSamples).toFloat()
-                if (rms[w] > maxRms) maxRms = rms[w]
+        // Downsample waveform peaks to 120 bars for ultra-fast UI rendering
+        val barCount = 120
+        val chunk = max(1, pcm.size / barCount)
+        val peaks = (0 until barCount).map { b ->
+            val s0 = b * chunk
+            val s1 = min(pcm.size, s0 + chunk)
+            var maxAmp = 0
+            for (k in s0 until s1) {
+                val v = abs(pcm[k].toInt())
+                if (v > maxAmp) maxAmp = v
             }
+            (maxAmp / 32768f).coerceIn(0.02f, 1f)
+        }
 
-            val thr = max(0.012f, maxRms * 0.14f)
-            val rawSpans = mutableListOf<Pair<Float, Float>>()
-            var activeStart = -1
-            var silenceCount = 0
-            for (w in 0 until numWindows) {
-                if (rms[w] > thr) {
-                    if (activeStart < 0) activeStart = w
+        // 50ms RMS energy windows
+        val winSec = 0.05f
+        val winSamples = max(1, (winSec * sampleRate).roundToInt())
+        val numWindows = max(1, pcm.size / winSamples)
+        val rms = FloatArray(numWindows)
+        var maxRms = 1e-5f
+        for (w in 0 until numWindows) {
+            var sumSq = 0.0
+            val base = w * winSamples
+            val end = min(pcm.size, base + winSamples)
+            val count = max(1, end - base)
+            for (j in base until end) {
+                val v = pcm[j] / 32768.0
+                sumSq += v * v
+            }
+            rms[w] = sqrt(sumSq / count).toFloat()
+            if (rms[w] > maxRms) maxRms = rms[w]
+        }
+
+        // Smooth & normalize envelope for crisp, flicker-free lip-sync
+        val envNorm = List(numWindows) { i ->
+            val a = rms[(i - 1).coerceAtLeast(0)]
+            val b = rms[i]
+            val c = rms[(i + 1).coerceAtMost(numWindows - 1)]
+            val smooth = (a * 0.25f + b * 0.50f + c * 0.25f)
+            ((smooth / maxRms.coerceAtLeast(0.015f)) * 1.15f).coerceIn(0f, 1f)
+        }
+
+        // Adaptive noise floor (20th percentile) + hysteresis thresholds
+        val sortedRms = rms.sortedArray()
+        val noiseFloor = sortedRms[(sortedRms.size * 0.20f).toInt().coerceIn(0, sortedRms.lastIndex)]
+        val speechStartThr = max(0.015f, max(noiseFloor * 2.4f, maxRms * 0.14f))
+        val speechKeepThr = max(0.010f, speechStartThr * 0.62f)
+
+        val rawSpans = mutableListOf<Pair<Float, Float>>()
+        var activeStart = -1
+        var silenceCount = 0
+        for (w in 0 until numWindows) {
+            val energy = rms[w]
+            if (activeStart < 0) {
+                if (energy >= speechStartThr) {
+                    activeStart = w
                     silenceCount = 0
-                } else if (activeStart >= 0) {
+                }
+            } else {
+                if (energy >= speechKeepThr) {
+                    silenceCount = 0
+                } else {
                     silenceCount++
-                    if (silenceCount >= 5) { // 250ms silence breaks utterance
+                    if (silenceCount >= 8) { // 400ms silence separates natural clauses/turns
                         val endW = w - silenceCount + 1
                         if (endW > activeStart) {
                             rawSpans.add((activeStart * winSec) to (endW * winSec))
@@ -646,48 +768,319 @@ class AudioStudioEngine(private val context: Context) {
                     }
                 }
             }
-            if (activeStart >= 0) {
-                rawSpans.add((activeStart * winSec) to durationSec)
-            }
-
-            if (rawSpans.isEmpty()) {
-                rawSpans.add(0f to durationSec)
-            }
-
-            // Estimate median F0 pitch per utterance via autocorrelation on 8kHz mono
-            val utterances = rawSpans.map { (s, e) ->
-                val f0 = estimateMedianF0(pcm, SAMPLE_RATE, s, e)
-                UtteranceSegment(s, e, f0, 0)
-            }.toMutableList()
-
-            // Cluster speakers by pitch (Auto / 1 / 2 / 3)
-            val k = if (targetSpeakers in 1..3) targetSpeakers else {
-                val voiced = utterances.map { it.pitchHz }.filter { it > 60f }
-                if (voiced.size < 2) 1 else {
-                    val spread = (voiced.max() - voiced.min())
-                    if (spread > 55f) 2 else 1
-                }
-            }
-
-            val clustered = if (k == 1) {
-                utterances.map { it.copy(speakerCluster = 0) }
-            } else {
-                val pitches = utterances.map { it.pitchHz }.filter { it > 60f }.sorted()
-                val lowPivot = pitches.getOrElse(pitches.size / 3) { 130f }
-                val highPivot = pitches.getOrElse((pitches.size * 2) / 3) { 210f }
-                utterances.map { u ->
-                    val cluster = when {
-                        k == 2 -> if (u.pitchHz > (lowPivot + highPivot) * 0.5f) 1 else 0
-                        u.pitchHz < lowPivot -> 0
-                        u.pitchHz > highPivot -> 2
-                        else -> 1
-                    }
-                    u.copy(speakerCluster = cluster)
-                }
-            }
-
-            AudioAnalysisResult(durationSec, SAMPLE_RATE, peaks, clustered)
         }
+        if (activeStart >= 0) {
+            val endW = (numWindows - silenceCount).coerceAtLeast(activeStart + 1)
+            val endSec = if (silenceCount > 0) (endW * winSec).coerceAtMost(durationSec) else durationSec
+            rawSpans.add((activeStart * winSec) to endSec)
+        }
+
+        // Merge tiny intra-sentence gaps (< 0.34s) and drop transient clicks (< 0.18s)
+        val mergedSpans = mutableListOf<Pair<Float, Float>>()
+        for (span in rawSpans) {
+            val prev = mergedSpans.lastOrNull()
+            if (prev != null && (span.first - prev.second) < 0.34f) {
+                mergedSpans[mergedSpans.lastIndex] = prev.first to span.second
+            } else {
+                mergedSpans.add(span)
+            }
+        }
+        val cleanSpans = mergedSpans.filter { (s, e) -> (e - s) >= 0.18f }.ifEmpty {
+            listOf(0f to durationSec)
+        }
+
+        // Estimate median F0 pitch per utterance via autocorrelation on 8kHz mono
+        val utterances = cleanSpans.map { (s, e) ->
+            val f0 = estimateMedianF0(pcm, sampleRate, s, e)
+            UtteranceSegment(s, e, f0, 0)
+        }.toMutableList()
+
+        // Cluster speakers by pitch (Auto / 1 / 2 / 3)
+        val k = if (targetSpeakers in 1..3) targetSpeakers else {
+            val voiced = utterances.map { it.pitchHz }.filter { it > 60f }
+            if (voiced.size < 2) 1 else {
+                val spread = (voiced.max() - voiced.min())
+                when {
+                    spread > 95f && voiced.size >= 3 -> 3
+                    spread > 50f -> 2
+                    else -> 1
+                }
+            }
+        }
+
+        val clustered = if (k == 1) {
+            utterances.map { it.copy(speakerCluster = 0) }
+        } else {
+            val pitches = utterances.map { it.pitchHz }.filter { it > 60f }.sorted()
+            val lowPivot = pitches.getOrElse(pitches.size / 3) { 130f }
+            val highPivot = pitches.getOrElse((pitches.size * 2) / 3) { 210f }
+            utterances.map { u ->
+                val cluster = when {
+                    k == 2 -> if (u.pitchHz > (lowPivot + highPivot) * 0.5f) 1 else 0
+                    u.pitchHz < lowPivot -> 0
+                    u.pitchHz > highPivot -> 2
+                    else -> 1
+                }
+                u.copy(speakerCluster = cluster)
+            }
+        }
+
+        return AudioAnalysisResult(durationSec, sampleRate, peaks, clustered, envNorm, winSec)
+    }
+
+    /**
+     * Estimates relative spoken duration weight for Bangla / English / Banglish text.
+     * Bangla Unicode syllables carry more spoken duration per whitespace token than English words.
+     */
+    fun estimateSpeechWeight(text: String): Float {
+        val clean = StoryAndJsonEngine.cleanSpokenLine(text)
+        if (clean.isBlank()) return 1.0f
+        val words = clean.split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
+        val isBangla = StoryAndJsonEngine.containsBanglaScript(clean)
+        val nonSpaceChars = clean.count { !it.isWhitespace() && it !in ",.;:!?।—–-\"'()" }
+        val pauseWeight = Regex("\\.{3}|[।?!]").findAll(clean).count() * 0.9f +
+            clean.count { it == ',' || it == ';' } * 0.35f
+        val base = if (isBangla) {
+            max(words * 1.15f, nonSpaceChars * 0.24f)
+        } else {
+            max(words * 0.92f, nonSpaceChars * 0.20f)
+        }
+        return (base + pauseWeight).coerceAtLeast(0.8f)
+    }
+
+    /**
+     * Computes STRICTLY MONOTONIC, ZERO-DRIFT scene boundary timestamps `[b_0 = 0f, ..., b_N = totalDur]`
+     * aligning `lines` (size N) to the real uploaded audio's pauses & RMS energy valleys.
+     */
+    fun computeExactBoundaries(
+        lines: List<String>,
+        analysis: AudioAnalysisResult
+    ): List<Float> {
+        val totalDur = analysis.durationSec.coerceAtLeast(0.5f)
+        val n = lines.size
+        if (n <= 0) return listOf(0f, totalDur)
+        if (n == 1) return listOf(0f, totalDur)
+
+        val utts = analysis.utterances
+            .filter { it.endSec > it.startSec && it.startSec < totalDur }
+            .sortedBy { it.startSec }
+        val weights = lines.map { estimateSpeechWeight(it) }
+        val totalWeight = weights.sum().coerceAtLeast(0.01f)
+
+        val rawBoundaries: FloatArray = when {
+            // Case 1: 1-to-1 exact utterance pause locking!
+            utts.size == n -> {
+                FloatArray(n + 1) { i ->
+                    when (i) {
+                        0 -> 0f
+                        n -> totalDur
+                        else -> ((utts[i - 1].endSec + utts[i].startSec) * 0.5f).coerceIn(0f, totalDur)
+                    }
+                }
+            }
+            // Case 2: More speech pauses than lines -> optimal DP grouping merging across smallest gaps
+            utts.size > n -> {
+                partitionUtterancesWithDp(utts, weights, totalDur)
+            }
+            // Case 3: Fewer pauses than lines -> proportional speech-weight split snapped to deepest RMS valleys
+            else -> {
+                val activeStart = utts.firstOrNull()?.startSec ?: 0f
+                val activeEnd = utts.lastOrNull()?.endSec?.coerceAtLeast(activeStart + 0.5f) ?: totalDur
+                val spanDur = (activeEnd - activeStart).coerceAtLeast(0.4f)
+                val b = FloatArray(n + 1)
+                b[0] = 0f
+                b[n] = totalDur
+                var cumW = 0f
+                for (i in 1 until n) {
+                    cumW += weights[i - 1]
+                    val target = activeStart + (cumW / totalWeight) * spanDur
+                    val prevB = b[i - 1]
+                    val minAllow = (prevB + 0.35f).coerceAtMost(totalDur - (n - i) * 0.25f)
+                    val maxAllow = (totalDur - (n - i) * 0.25f).coerceAtLeast(minAllow)
+                    b[i] = snapToEnergyValley(target, minAllow, maxAllow, analysis)
+                }
+                b
+            }
+        }
+
+        // Guarantee strict monotonicity & zero drift (final boundary always == exact audio duration)
+        rawBoundaries[0] = 0f
+        rawBoundaries[n] = totalDur
+        val minSeg = min(0.65f, totalDur / (n * 1.4f))
+        for (i in 1 until n) {
+            val lo = rawBoundaries[i - 1] + minSeg
+            val hi = totalDur - (n - i) * minSeg
+            rawBoundaries[i] = if (lo <= hi) rawBoundaries[i].coerceIn(lo, hi) else (totalDur * i / n.toFloat())
+        }
+        return rawBoundaries.toList()
+    }
+
+    /**
+     * Optimal Dynamic Programming partition of M utterances into N contiguous line spans (`M > N`),
+     * matching spoken-weight ratios while strongly rewarding cuts at genuine long silence gaps.
+     */
+    private fun partitionUtterancesWithDp(
+        utts: List<UtteranceSegment>,
+        weights: List<Float>,
+        totalDur: Float
+    ): FloatArray {
+        val m = utts.size
+        val n = weights.size
+        val totalW = weights.sum().coerceAtLeast(0.01f)
+        val totalSpeech = utts.sumOf { (it.endSec - it.startSec).toDouble() }.toFloat().coerceAtLeast(0.1f)
+        val speechPrefix = FloatArray(m + 1)
+        for (i in 0 until m) speechPrefix[i + 1] = speechPrefix[i] + (utts[i].endSec - utts[i].startSec).coerceAtLeast(0.05f)
+
+        val inf = 1e12
+        val dp = Array(n + 1) { DoubleArray(m + 1) { inf } }
+        val prevIdx = Array(n + 1) { IntArray(m + 1) { 0 } }
+        dp[0][0] = 0.0
+
+        for (line in 1..n) {
+            val targetSpeech = (weights[line - 1] / totalW) * totalSpeech
+            val minEnd = line
+            val maxEnd = m - (n - line)
+            for (end in minEnd..maxEnd) {
+                val minStart = line - 1
+                val maxStart = end - 1
+                for (start in minStart..maxStart) {
+                    if (dp[line - 1][start] >= inf) continue
+                    val grpSpeech = speechPrefix[end] - speechPrefix[start]
+                    val err = (grpSpeech - targetSpeech).toDouble()
+                    val ratioCost = (err * err) / (targetSpeech.toDouble().coerceAtLeast(0.25))
+                    // Reward ending right before a real long pause gap
+                    val gapBonus = if (end < m) {
+                        val gap = (utts[end].startSec - utts[end - 1].endSec).coerceAtLeast(0f)
+                        min(gap * 1.4f, 1.8f).toDouble()
+                    } else 0.0
+                    val cost = dp[line - 1][start] + ratioCost - gapBonus
+                    if (cost < dp[line][end]) {
+                        dp[line][end] = cost
+                        prevIdx[line][end] = start
+                    }
+                }
+            }
+        }
+
+        val cutUtts = IntArray(n + 1)
+        var cur = m
+        for (line in n downTo 1) {
+            cutUtts[line] = cur
+            cur = prevIdx[line][cur]
+        }
+
+        return FloatArray(n + 1) { i ->
+            when (i) {
+                0 -> 0f
+                n -> totalDur
+                else -> {
+                    val uIdx = cutUtts[i].coerceIn(1, m - 1)
+                    ((utts[uIdx - 1].endSec + utts[uIdx].startSec) * 0.5f).coerceIn(0f, totalDur)
+                }
+            }
+        }
+    }
+
+    private fun snapToEnergyValley(
+        targetSec: Float,
+        minSec: Float,
+        maxSec: Float,
+        analysis: AudioAnalysisResult
+    ): Float {
+        val env = analysis.rmsEnvelope
+        val step = analysis.envelopeStepSec
+        if (env.isEmpty() || step <= 0f) return targetSec.coerceIn(minSec, maxSec)
+        val searchLo = max(minSec, targetSec - 0.55f)
+        val searchHi = min(maxSec, targetSec + 0.55f)
+        val i0 = (searchLo / step).toInt().coerceIn(0, env.lastIndex)
+        val i1 = (searchHi / step).toInt().coerceIn(i0, env.lastIndex)
+        var bestIdx = (targetSec / step).toInt().coerceIn(i0, i1)
+        var bestScore = Float.MAX_VALUE
+        for (idx in i0..i1) {
+            val t = idx * step
+            val distPenalty = abs(t - targetSec) * 0.28f
+            val score = env[idx] + distPenalty
+            if (score < bestScore) {
+                bestScore = score
+                bestIdx = idx
+            }
+        }
+        return (bestIdx * step).coerceIn(minSec, maxSec)
+    }
+
+    /**
+     * Automatically aligns every scene & subtitle of an EXISTING project (Cartoon 2D or Text Motion)
+     * to an uploaded/recorded audio track's exact silence pauses, speaking weights, and total duration.
+     * Guarantees ZERO drift: `totalDurationSec == analysis.durationSec` and `audioOffsetSec == 0f`.
+     */
+    fun alignExistingProjectToAudio(
+        project: ProjectDocument,
+        wavPath: String,
+        wavName: String,
+        analysis: AudioAnalysisResult
+    ): ProjectDocument {
+        val totalDur = analysis.durationSec.coerceAtLeast(0.5f)
+        return when (project.mode) {
+            VideoMode.CARTOON_2D -> {
+                val scenes = project.cartoonScenes
+                if (scenes.isEmpty()) {
+                    return project.copy(audioPath = wavPath, audioName = wavName, audioOffsetSec = 0f)
+                }
+                val hasTitle = scenes.first().isTitleCard && scenes.size > 1
+                val spokenScenes = if (hasTitle) scenes.drop(1) else scenes
+                val leadSilence = analysis.utterances.firstOrNull()?.startSec ?: 0f
+                val titleDur = if (hasTitle) {
+                    if (leadSilence >= 0.8f) leadSilence.coerceIn(0.8f, 2.8f) else 1.2f.coerceAtMost(totalDur * 0.16f)
+                } else 0f
+
+                val shiftedAnalysis = if (hasTitle && titleDur > 0f) {
+                    val remain = (totalDur - titleDur).coerceAtLeast(0.5f)
+                    val trimmedUtts = analysis.utterances.mapNotNull { u ->
+                        val s = (u.startSec - titleDur).coerceAtLeast(0f)
+                        val e = (u.endSec - titleDur).coerceAtMost(remain)
+                        if (e > s + 0.08f) u.copy(startSec = s, endSec = e) else null
+                    }
+                    val startBin = (titleDur / analysis.envelopeStepSec).toInt().coerceIn(0, analysis.rmsEnvelope.size)
+                    val shiftedEnv = if (startBin < analysis.rmsEnvelope.size) {
+                        analysis.rmsEnvelope.subList(startBin, analysis.rmsEnvelope.size)
+                    } else emptyList()
+                    analysis.copy(durationSec = remain, utterances = trimmedUtts, rmsEnvelope = shiftedEnv)
+                } else analysis
+
+                val boundaries = computeExactBoundaries(spokenScenes.map { it.spokenLine.ifBlank { it.text } }, shiftedAnalysis)
+                val syncedSpoken = spokenScenes.mapIndexed { idx, sc ->
+                    val segDur = (boundaries[idx + 1] - boundaries[idx]).coerceAtLeast(0.4f)
+                    sc.copy(durationSec = segDur)
+                }
+                val finalScenes = if (hasTitle) {
+                    listOf(scenes.first().copy(durationSec = titleDur)) + syncedSpoken
+                } else syncedSpoken
+
+                project.copy(
+                    cartoonScenes = finalScenes,
+                    audioPath = wavPath,
+                    audioName = wavName,
+                    audioOffsetSec = 0f
+                )
+            }
+            VideoMode.TEXT_MOTION -> {
+                val scenes = project.textMotionScenes
+                if (scenes.isEmpty()) {
+                    return project.copy(audioPath = wavPath, audioName = wavName, audioOffsetSec = 0f)
+                }
+                val boundaries = computeExactBoundaries(scenes.map { it.spokenLine.ifBlank { it.title } }, analysis)
+                val synced = scenes.mapIndexed { idx, sc ->
+                    sc.copy(durationSec = (boundaries[idx + 1] - boundaries[idx]).coerceAtLeast(0.4f))
+                }
+                project.copy(
+                    textMotionScenes = synced,
+                    audioPath = wavPath,
+                    audioName = wavName,
+                    audioOffsetSec = 0f
+                )
+            }
+        }
+    }
 
     fun buildAudioToVideoProject(
         title: String,
@@ -697,8 +1090,8 @@ class AudioStudioEngine(private val context: Context) {
         analysis: AudioAnalysisResult,
         ratio: AspectRatio
     ): ProjectDocument {
-        val lines = StoryAndJsonEngine.splitSmartLines(transcript)
-        val totalDur = analysis.durationSec.coerceAtLeast(3.0f)
+        val rawLines = StoryAndJsonEngine.splitSmartLines(transcript)
+        val totalDur = analysis.durationSec.coerceAtLeast(1.0f)
 
         val clusterActors = listOf(
             MotionXCatalog.characters.first { it.id == "rafi" },
@@ -706,54 +1099,87 @@ class AudioStudioEngine(private val context: Context) {
             MotionXCatalog.characters.first { it.id == "kid_boy" }
         )
 
-        val segments = if (analysis.utterances.isNotEmpty()) analysis.utterances else listOf(UtteranceSegment(0f, totalDur, 140f, 0))
         val defaultBgId = MotionXCatalog.detectBackgroundIdOrNull("$title $transcript") ?: "courtyard"
+        val utterances = analysis.utterances.ifEmpty { listOf(UtteranceSegment(0f, totalDur, 140f, 0)) }
+
+        // If user supplied transcript lines, align EVERY line with zero drift & zero dropped text!
+        // If no transcript was supplied, create scenes directly from real detected speech spans.
+        val useTranscript = rawLines.isNotEmpty()
+        val effectiveLines = if (useTranscript) rawLines else utterances.map { "" }
+        val boundaries = computeExactBoundaries(effectiveLines, analysis)
+
+        // Pre-map each line to its best-matching acoustic utterance cluster
+        val lineSpeakers = effectiveLines.mapIndexed { idx, raw ->
+            val cleaned = StoryAndJsonEngine.stripListPrefix(raw)
+            val colon = cleaned.indexOf(':')
+            if (colon in 1..25 && !cleaned.substring(0, colon).trim().all { it.isDigit() }) {
+                cleaned.substring(0, colon).trim()
+            } else {
+                val midT = (boundaries[idx] + boundaries[idx + 1]) * 0.5f
+                val matchingUtt = utterances.firstOrNull { midT in it.startSec..it.endSec }
+                    ?: utterances.minByOrNull { abs(((it.startSec + it.endSec) * 0.5f) - midT) }
+                    ?: utterances[0]
+                clusterActors[matchingUtt.speakerCluster % clusterActors.size].name
+            }
+        }
 
         val scenes = mutableListOf<CartoonScene>()
-        var cursor = 0f
         var prevEmo: CharacterEmotion? = null
         var prevBg = defaultBgId
         var prevSpeaker = ""
         val stageSlots = mutableMapOf<String, Float>()
 
-        segments.forEachIndexed { idx, seg ->
-            val segDur = ((seg.endSec - cursor).coerceAtLeast(1.6f))
-            cursor += segDur
+        effectiveLines.forEachIndexed { idx, rawLine ->
+            val segStart = boundaries[idx]
+            val segEnd = boundaries[idx + 1]
+            val segDur = (segEnd - segStart).coerceAtLeast(0.4f)
 
-            val lineRaw = StoryAndJsonEngine.stripListPrefix(lines.getOrNull(idx).orEmpty())
-            val colon = lineRaw.indexOf(':')
-            val speakerName: String
-            val spokenText: String
-            if (colon in 1..25 && !lineRaw.substring(0, colon).trim().all { it.isDigit() }) {
-                speakerName = lineRaw.substring(0, colon).trim()
-                spokenText = lineRaw.substring(colon + 1).trim()
-            } else {
-                val rig = clusterActors[seg.speakerCluster % clusterActors.size]
-                speakerName = rig.name
-                spokenText = lineRaw.ifBlank { "Voice segment ${idx + 1}" }
+            val stripped = StoryAndJsonEngine.stripListPrefix(rawLine)
+            val colon = stripped.indexOf(':')
+            val speakerName = lineSpeakers[idx]
+            val spokenText = when {
+                !useTranscript -> ""
+                colon in 1..25 && !stripped.substring(0, colon).trim().all { it.isDigit() } ->
+                    stripped.substring(colon + 1).trim()
+                else -> stripped.trim()
             }
 
-            val emo = StoryAndJsonEngine.detectEmotionExtreme(spokenText, speakerName, prevEmo, idx, segments.size)
+            val emo = if (spokenText.isNotBlank()) {
+                StoryAndJsonEngine.detectEmotionExtreme(spokenText, speakerName, prevEmo, idx, effectiveLines.size)
+            } else prevEmo ?: CharacterEmotion.NORMAL
             prevEmo = emo
-            val sceneBg = MotionXCatalog.detectBackgroundIdOrNull(spokenText) ?: prevBg
+
+            val sceneBg = if (spokenText.isNotBlank()) MotionXCatalog.detectBackgroundIdOrNull(spokenText) ?: prevBg else prevBg
             val isNewPlace = sceneBg != prevBg
             prevBg = sceneBg
 
             val activeRig = MotionXCatalog.findCharacterByNameOrId(speakerName)
-            val mentioned = MotionXCatalog.findAllCharactersInText(spokenText, excludeIds = setOf(activeRig.id), limit = 2)
+            val mentioned = if (spokenText.isNotBlank()) {
+                MotionXCatalog.findAllCharactersInText(spokenText, excludeIds = setOf(activeRig.id), limit = 2)
+            } else emptyList()
+            val nextSpeaker = ((idx + 1) until lineSpeakers.size)
+                .asSequence()
+                .map { lineSpeakers[it] }
+                .firstOrNull { !it.equals(speakerName, true) }
+                .orEmpty()
+            val partnerName = when {
+                prevSpeaker.isNotBlank() && !prevSpeaker.equals(speakerName, true) -> prevSpeaker
+                nextSpeaker.isNotBlank() -> nextSpeaker
+                else -> ""
+            }
             val companionRig = mentioned.firstOrNull()
-                ?: if (prevSpeaker.isNotBlank() && !prevSpeaker.equals(speakerName, true)) {
-                    MotionXCatalog.findCharacterByNameOrId(prevSpeaker)
-                } else {
-                    clusterActors.firstOrNull { it.id != activeRig.id } ?: clusterActors[1]
-                }
+                ?: if (partnerName.isNotBlank()) MotionXCatalog.findCharacterByNameOrId(partnerName)
+                else clusterActors.firstOrNull { it.id != activeRig.id } ?: clusterActors[1]
+
             val cast = (listOf(activeRig, companionRig) + mentioned).distinctBy { it.id }.take(3)
             val positioned = StoryAndJsonEngine.assignStableActorSlots(cast, stageSlots)
             val leadX = positioned.firstOrNull { it.first.id == activeRig.id }?.second ?: 0.34f
             val partnerX = positioned.firstOrNull { it.first.id != activeRig.id }?.second
-            val action = StoryAndJsonEngine.detectActionExtreme(spokenText, emo).let {
-                if (it in setOf(CharacterAction.IDLE, CharacterAction.THINK)) CharacterAction.TALK else it
-            }
+            val action = if (spokenText.isNotBlank()) {
+                StoryAndJsonEngine.detectActionExtreme(spokenText, emo).let {
+                    if (it in setOf(CharacterAction.IDLE, CharacterAction.THINK)) CharacterAction.TALK else it
+                }
+            } else CharacterAction.TALK
 
             val actors = positioned.map { (rig, x) ->
                 val isLead = rig.id == activeRig.id
@@ -784,12 +1210,13 @@ class AudioStudioEngine(private val context: Context) {
                     cameraShot = shot,
                     cameraMove = move,
                     actors = actors,
-                    animals = StoryAndJsonEngine.detectAnimalsExtreme(spokenText),
-                    vehicles = StoryAndJsonEngine.detectVehiclesExtreme(spokenText),
+                    animals = if (spokenText.isNotBlank()) StoryAndJsonEngine.detectAnimalsExtreme(spokenText) else emptyList(),
+                    vehicles = if (spokenText.isNotBlank()) StoryAndJsonEngine.detectVehiclesExtreme(spokenText) else emptyList(),
                     timeOfDay = StoryAndJsonEngine.detectTimeOfDayExtreme(spokenText, sceneBg),
-                    motionGraphic = StoryAndJsonEngine.autoDetectMotionGraphic(spokenText, speakerName),
-                    timeLabel = StoryAndJsonEngine.extractTimeLabel(spokenText),
-                    locationLabel = StoryAndJsonEngine.extractLocationLabel(spokenText, sceneBg)
+                    motionGraphic = if (spokenText.isNotBlank()) StoryAndJsonEngine.autoDetectMotionGraphic(spokenText, speakerName) else null,
+                    timeLabel = if (spokenText.isNotBlank()) StoryAndJsonEngine.extractTimeLabel(spokenText) else "",
+                    locationLabel = StoryAndJsonEngine.extractLocationLabel(spokenText, sceneBg),
+                    showSpeechBubble = spokenText.isNotBlank()
                 )
             )
         }
@@ -801,6 +1228,7 @@ class AudioStudioEngine(private val context: Context) {
             cartoonScenes = scenes,
             audioPath = wavPath,
             audioName = wavName,
+            audioOffsetSec = 0f,
             voiceoverSpeed = 0.84f
         )
     }
@@ -860,26 +1288,76 @@ class AudioStudioEngine(private val context: Context) {
 
     fun readWavAs44100Mono(file: File): ShortArray {
         if (!file.exists() || file.length() <= 44) return ShortArray(0)
-        FileInputStream(file).use { fis ->
-            val header = ByteArray(44)
-            if (fis.read(header) < 44) return ShortArray(0)
-            val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-            val channels = bb.getShort(22).toInt().coerceAtLeast(1)
-            val sr = bb.getInt(24).coerceAtLeast(8000)
+        val bytes = FileInputStream(file).use { it.readBytes() }
+        return parseWavBytesToMono44100(bytes)
+    }
 
-            val payload = fis.readBytes()
-            val sb = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-            val frames = sb.remaining() / channels
-            val mono = ShortArray(frames)
-            for (i in 0 until frames) {
-                var sum = 0
-                for (c in 0 until channels) {
-                    sum += sb.get(i * channels + c).toInt()
-                }
-                mono[i] = (sum / channels).toShort()
-            }
-            return if (sr == SAMPLE_RATE) mono else resampleLinear(mono, sr, SAMPLE_RATE)
+    /**
+     * Proper RIFF/WAV chunk parser: safely skips LIST/JUNK/bext/INFO metadata chunks
+     * and decodes PCM 8-bit, 16-bit, 24-bit, or IEEE 32-bit float WAV files accurately.
+     */
+    fun parseWavBytesToMono44100(bytes: ByteArray): ShortArray {
+        if (bytes.size < 44) return ShortArray(0)
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val riff = String(bytes, 0, 4, Charsets.US_ASCII)
+        val wave = String(bytes, 8, 4, Charsets.US_ASCII)
+        if (riff != "RIFF" || wave != "WAVE") {
+            return ShortArray(0)
         }
+
+        var audioFormat = 1
+        var channels = 1
+        var sampleRate = SAMPLE_RATE
+        var bitsPerSample = 16
+        var dataOffset = -1
+        var dataSize = 0
+
+        var pos = 12
+        while (pos + 8 <= bytes.size) {
+            val chunkId = String(bytes, pos, 4, Charsets.US_ASCII)
+            val chunkSize = bb.getInt(pos + 4).coerceAtLeast(0)
+            val bodyStart = pos + 8
+            if (chunkId == "fmt " && chunkSize >= 16 && bodyStart + 16 <= bytes.size) {
+                audioFormat = bb.getShort(bodyStart).toInt() and 0xFFFF
+                channels = (bb.getShort(bodyStart + 2).toInt() and 0xFFFF).coerceAtLeast(1)
+                sampleRate = bb.getInt(bodyStart + 4).coerceAtLeast(8000)
+                bitsPerSample = (bb.getShort(bodyStart + 14).toInt() and 0xFFFF).coerceAtLeast(8)
+            } else if (chunkId == "data") {
+                dataOffset = bodyStart
+                dataSize = min(chunkSize, bytes.size - bodyStart)
+                break
+            }
+            val paddedSize = chunkSize + (chunkSize and 1)
+            pos = bodyStart + paddedSize
+        }
+
+        if (dataOffset < 0 || dataSize <= 0) return ShortArray(0)
+        val bytesPerSample = max(1, bitsPerSample / 8)
+        val frames = dataSize / (channels * bytesPerSample)
+        if (frames <= 0) return ShortArray(0)
+
+        val mono = ShortArray(frames) { i ->
+            val frameBase = dataOffset + i * channels * bytesPerSample
+            var sum = 0.0
+            for (c in 0 until channels) {
+                val p = frameBase + c * bytesPerSample
+                val sample = when {
+                    audioFormat == 3 && bitsPerSample == 32 -> (bb.getFloat(p).coerceIn(-1f, 1f) * 32767.0)
+                    bitsPerSample == 8 -> (((bytes[p].toInt() and 0xFF) - 128) shl 8).toDouble()
+                    bitsPerSample == 24 -> {
+                        val b0 = bytes[p].toInt() and 0xFF
+                        val b1 = bytes[p + 1].toInt() and 0xFF
+                        val b2 = bytes[p + 2].toInt()
+                        val v24 = (b2 shl 16) or (b1 shl 8) or b0
+                        (v24 shr 8).toDouble()
+                    }
+                    else -> bb.getShort(p).toDouble()
+                }
+                sum += sample
+            }
+            (sum / channels).roundToInt().coerceIn(-32767, 32767).toShort()
+        }
+        return if (sampleRate == SAMPLE_RATE) mono else resampleLinear(mono, sampleRate, SAMPLE_RATE)
     }
 
     private fun resampleLinear(input: ShortArray, srcRate: Int, dstRate: Int): ShortArray {

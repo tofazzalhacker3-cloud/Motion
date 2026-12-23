@@ -19,7 +19,12 @@ data class VoiceoverLineItem(
     val spokenText: String,
     val emotion: CharacterEmotion,
     val language: DetectedLanguage,
-    val emotionSlowerLine: String
+    val emotionSlowerLine: String,
+    val startSec: Float = 0f,
+    val endSec: Float = 0f,
+    val durationSec: Float = 0f,
+    val suggestedRate: Float = 0.84f,
+    val timedSyncLine: String = emotionSlowerLine
 )
 
 data class VoiceoverReport(
@@ -28,7 +33,9 @@ data class VoiceoverReport(
     val detectedLanguage: DetectedLanguage,
     val dominantEmotion: CharacterEmotion,
     val recommendedSpeed: Float,
-    val lines: List<VoiceoverLineItem>
+    val lines: List<VoiceoverLineItem>,
+    val timedSyncScript: String = emotionSlowerScript,
+    val totalDurationSec: Float = 0f
 )
 
 object StoryAndJsonEngine {
@@ -101,55 +108,116 @@ object StoryAndJsonEngine {
     fun buildEmotionSlowerScript(project: ProjectDocument): String =
         analyzeVoiceoverProject(project).emotionSlowerScript
 
-    fun analyzeVoiceoverProject(project: ProjectDocument): VoiceoverReport {
-        val rawEntries: List<Triple<String, CharacterEmotion, String>> = when (project.mode) {
-            VideoMode.CARTOON_2D -> project.cartoonScenes
-                .filter { !it.isTitleCard }
-                .map { Triple(it.speaker, it.emotion, it.spokenLine) }
-            VideoMode.TEXT_MOTION -> project.textMotionScenes
-                .map { Triple("Narrator", it.emotion, it.spokenLine) }
+    private data class VoiceoverInputEntry(
+        val speaker: String,
+        val emotion: CharacterEmotion,
+        val text: String,
+        val startSec: Float,
+        val durationSec: Float
+    )
+
+    private fun estimateNaturalSpeakSec(text: String, lang: DetectedLanguage, baseSpeed: Float = 0.84f): Float {
+        val clean = cleanSpokenLine(text)
+        if (clean.isBlank()) return 0f
+        val words = clean.split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
+        val pauseSec = Regex("\\.{3}|[।?!]").findAll(clean).count() * 0.28f +
+            clean.count { it == ',' || it == ';' } * 0.14f
+        val wordsPerSec = when (lang) {
+            DetectedLanguage.BANGLA, DetectedLanguage.MIXED -> 2.15f
+            else -> 2.55f
         }
-        return buildVoiceoverReport(rawEntries, extractSpeakerPrefix = false)
+        return ((words / wordsPerSec) + pauseSec) / baseSpeed.coerceIn(0.55f, 1.35f)
+    }
+
+    private fun formatTimeTag(sec: Float): String {
+        val clamped = sec.coerceAtLeast(0f)
+        val mins = (clamped / 60f).toInt()
+        val rem = clamped - mins * 60f
+        return String.format("%02d:%04.1f", mins, rem)
+    }
+
+    fun analyzeVoiceoverProject(project: ProjectDocument): VoiceoverReport {
+        val entries = mutableListOf<VoiceoverInputEntry>()
+        var cursor = 0f
+        when (project.mode) {
+            VideoMode.CARTOON_2D -> {
+                project.cartoonScenes.forEach { sc ->
+                    val dur = sc.durationSec.coerceAtLeast(0.4f)
+                    if (!sc.isTitleCard && sc.spokenLine.isNotBlank()) {
+                        entries.add(VoiceoverInputEntry(sc.speaker, sc.emotion, sc.spokenLine, cursor, dur))
+                    }
+                    cursor += dur
+                }
+            }
+            VideoMode.TEXT_MOTION -> {
+                project.textMotionScenes.forEach { sc ->
+                    val dur = sc.durationSec.coerceAtLeast(0.4f)
+                    if (sc.spokenLine.isNotBlank()) {
+                        entries.add(VoiceoverInputEntry("Narrator", sc.emotion, sc.spokenLine, cursor, dur))
+                    }
+                    cursor += dur
+                }
+            }
+        }
+        return buildVoiceoverReport(entries, extractSpeakerPrefix = false, totalDurationSec = cursor)
     }
 
     fun analyzeRawVoiceoverText(rawText: String): VoiceoverReport {
         val lines = splitSmartLines(rawText)
+        var cursor = 0f
         val entries = lines.map { raw ->
             val (speaker, spoken) = extractSpeakerAndLine(raw)
             val detectedEmo = detectEmotionExtreme(spoken, speaker)
-            Triple(speaker, detectedEmo, spoken)
+            val lang = detectLanguage(spoken)
+            val estDur = (estimateNaturalSpeakSec(spoken, lang, 0.82f) + 0.45f).coerceIn(1.8f, 12.0f)
+            val entry = VoiceoverInputEntry(speaker, detectedEmo, spoken, cursor, estDur)
+            cursor += estDur
+            entry
         }
-        return buildVoiceoverReport(entries, extractSpeakerPrefix = true)
+        return buildVoiceoverReport(entries, extractSpeakerPrefix = true, totalDurationSec = cursor)
     }
 
     private fun buildVoiceoverReport(
-        rawEntries: List<Triple<String, CharacterEmotion, String>>,
-        extractSpeakerPrefix: Boolean
+        rawEntries: List<VoiceoverInputEntry>,
+        extractSpeakerPrefix: Boolean,
+        totalDurationSec: Float
     ): VoiceoverReport {
         val items = mutableListOf<VoiceoverLineItem>()
         var prevEmotion: CharacterEmotion? = null
         val total = rawEntries.size.coerceAtLeast(1)
 
-        rawEntries.forEachIndexed { idx, (speaker, storedEmotion, rawLine) ->
+        rawEntries.forEachIndexed { idx, entry ->
             val (extractedSpeaker, stripped) = if (extractSpeakerPrefix) {
-                extractSpeakerAndLine(rawLine)
+                extractSpeakerAndLine(entry.text)
             } else {
-                speaker to rawLine
+                entry.speaker to entry.text
             }
-            val resolvedSpeaker = if (extractedSpeaker != "Narrator") extractedSpeaker else speaker
+            val resolvedSpeaker = if (extractedSpeaker != "Narrator") extractedSpeaker else entry.speaker
             val cleaned = cleanSpokenLine(stripped)
             if (cleaned.isBlank()) return@forEachIndexed
 
-            val resolvedEmotion = if (storedEmotion == CharacterEmotion.NORMAL) {
+            val resolvedEmotion = if (entry.emotion == CharacterEmotion.NORMAL) {
                 detectEmotionExtreme(cleaned, resolvedSpeaker, prevEmotion, idx, total)
             } else {
-                storedEmotion
+                entry.emotion
             }
             prevEmotion = resolvedEmotion
 
             val lang = detectLanguage(cleaned)
+            val targetDur = entry.durationSec.coerceAtLeast(0.8f)
+            // Compute exact pace so spoken audio finishes cleanly inside the scene slot (~88% fill leaving natural breath pause)
+            val baseNatural = estimateNaturalSpeakSec(cleaned, lang, baseSpeed = 1.0f)
+            val usableSlot = (targetDur * 0.88f).coerceAtLeast(0.6f)
+            val fitRate = (baseNatural / usableSlot)
+            val suggestedRate = (fitRate * 0.72f + resolvedEmotion.speechRateFactor * 0.28f).coerceIn(0.60f, 1.25f)
+
             val paced = addSlowerNaturalPauses(cleaned, resolvedEmotion)
             val taggedLine = "[${resolvedEmotion.voiceCue}, slower] $paced"
+            val endSec = entry.startSec + entry.durationSec
+            val timeLabel = "${formatTimeTag(entry.startSec)}–${formatTimeTag(endSec)}"
+            val rateLabel = String.format("%.2fx", suggestedRate)
+            val durLabel = String.format("%.1fs", entry.durationSec)
+            val timedLine = "[$timeLabel | $durLabel | $rateLabel | ${resolvedEmotion.voiceCue}, slower] $paced"
 
             items.add(
                 VoiceoverLineItem(
@@ -158,13 +226,19 @@ object StoryAndJsonEngine {
                     spokenText = cleaned,
                     emotion = resolvedEmotion,
                     language = lang,
-                    emotionSlowerLine = taggedLine
+                    emotionSlowerLine = taggedLine,
+                    startSec = entry.startSec,
+                    endSec = endSec,
+                    durationSec = entry.durationSec,
+                    suggestedRate = suggestedRate,
+                    timedSyncLine = timedLine
                 )
             )
         }
 
         val cleanScript = items.joinToString("\n") { it.spokenText }
         val emotionScript = items.joinToString("\n") { it.emotionSlowerLine }
+        val timedScript = items.joinToString("\n") { it.timedSyncLine }
         val overallLang = detectLanguage(cleanScript)
 
         val emoCounts = items.groupingBy { it.emotion }.eachCount()
@@ -187,7 +261,9 @@ object StoryAndJsonEngine {
             detectedLanguage = overallLang,
             dominantEmotion = dominant,
             recommendedSpeed = recSpeed,
-            lines = items
+            lines = items,
+            timedSyncScript = timedScript,
+            totalDurationSec = totalDurationSec
         )
     }
 

@@ -101,6 +101,21 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
     private val _audioAnalysis = MutableStateFlow<AudioAnalysisResult?>(null)
     val audioAnalysis: StateFlow<AudioAnalysisResult?> = _audioAnalysis.asStateFlow()
 
+    private val _audioAmplitude = MutableStateFlow(-1f)
+    val audioAmplitude: StateFlow<Float> = _audioAmplitude.asStateFlow()
+
+    private val _isAnalyzingAudio = MutableStateFlow(false)
+    val isAnalyzingAudio: StateFlow<Boolean> = _isAnalyzingAudio.asStateFlow()
+
+    private val _stagedAudioFile = MutableStateFlow<File?>(null)
+    val stagedAudioFile: StateFlow<File?> = _stagedAudioFile.asStateFlow()
+
+    private val _stagedAudioName = MutableStateFlow<String?>(null)
+    val stagedAudioName: StateFlow<String?> = _stagedAudioName.asStateFlow()
+
+    private val _stagedAudioAnalysis = MutableStateFlow<AudioAnalysisResult?>(null)
+    val stagedAudioAnalysis: StateFlow<AudioAnalysisResult?> = _stagedAudioAnalysis.asStateFlow()
+
     private val _isSynthesizingVoice = MutableStateFlow(false)
     val isSynthesizingVoice: StateFlow<Boolean> = _isSynthesizingVoice.asStateFlow()
 
@@ -163,6 +178,18 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         if (_isPlaying.value) pause() else play()
     }
 
+    fun computeMatchedBoundariesPreview(lines: List<String>, analysis: AudioAnalysisResult): List<Float> =
+        audioEngine.computeExactBoundaries(lines, analysis)
+
+    private fun updateLiveAudioAmp(proj: ProjectDocument, timeSec: Float) {
+        val analysis = _audioAnalysis.value
+        _audioAmplitude.value = if (proj.audioPath != null && analysis != null) {
+            analysis.amplitudeAt(timeSec - proj.audioOffsetSec)
+        } else {
+            -1f
+        }
+    }
+
     fun play() {
         if (_isPlaying.value) return
         val proj = _project.value
@@ -190,13 +217,21 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
                 lastNs = now
 
                 val currentProj = _project.value
-                val nextT = _playTimeSec.value + dt
+                // Lock preview clock directly to real MediaPlayer position when playing audio (ZERO drift!)
+                val mpPosSec = if (audioFile != null) audioEngine.getCurrentPositionSec() else null
+                val nextT = if (mpPosSec != null) {
+                    (mpPosSec + currentProj.audioOffsetSec).coerceIn(0f, currentProj.totalDurationSec)
+                } else {
+                    _playTimeSec.value + dt
+                }
                 if (nextT >= currentProj.totalDurationSec) {
                     _playTimeSec.value = currentProj.totalDurationSec
+                    updateLiveAudioAmp(currentProj, currentProj.totalDurationSec)
                     pause()
                     break
                 } else {
                     _playTimeSec.value = nextT
+                    updateLiveAudioAmp(currentProj, nextT)
                     val idx = MotionXRenderer.sceneIndexAtTime(currentProj, nextT)
                     if (idx != _selectedSceneIdx.value) {
                         _selectedSceneIdx.value = idx
@@ -245,15 +280,17 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun seekTo(sec: Float) {
-        val dur = _project.value.totalDurationSec
+        val proj = _project.value
+        val dur = proj.totalDurationSec
         val clamped = sec.coerceIn(0f, dur)
         _playTimeSec.value = clamped
-        _selectedSceneIdx.value = MotionXRenderer.sceneIndexAtTime(_project.value, clamped)
+        updateLiveAudioAmp(proj, clamped)
+        _selectedSceneIdx.value = MotionXRenderer.sceneIndexAtTime(proj, clamped)
         if (_isPlaying.value) {
             lastSpokenSceneIndex = -1
-            val audioFile = _project.value.audioPath?.let { File(it) }?.takeIf { it.exists() }
+            val audioFile = proj.audioPath?.let { File(it) }?.takeIf { it.exists() }
             if (audioFile != null) {
-                val startAt = (clamped - _project.value.audioOffsetSec).coerceAtLeast(0f)
+                val startAt = (clamped - proj.audioOffsetSec).coerceAtLeast(0f)
                 audioEngine.playAudioFile(audioFile.absolutePath, startAt, _playbackSpeed.value)
             }
         }
@@ -529,28 +566,87 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
 
     fun importAudioUri(uri: Uri) {
         viewModelScope.launch {
-            showToast("Importing audio...")
+            _isAnalyzingAudio.value = true
+            showToast("Analyzing & auto-syncing audio...")
+            val displayName = audioEngine.resolveDisplayName(uri)
             val wav = audioEngine.importAudioUriToWav(uri)
+            _isAnalyzingAudio.value = false
             if (wav != null) {
-                attachAudioFile(wav, uri.lastPathSegment?.substringAfterLast('/') ?: "Imported Audio")
+                attachAudioFile(wav, displayName, autoSyncScenes = true)
             } else {
                 showToast("Could not decode audio file")
             }
         }
     }
 
-    private suspend fun attachAudioFile(file: File, name: String) {
+    fun stageAudioForA2V(
+        uri: Uri,
+        speakerCount: Int,
+        autoBuildIfTranscriptReady: Boolean = false,
+        title: String = "",
+        transcript: String = "",
+        ratio: AspectRatio = AspectRatio.RATIO_9_16
+    ) {
+        viewModelScope.launch {
+            _isAnalyzingAudio.value = true
+            val displayName = audioEngine.resolveDisplayName(uri)
+            val wav = audioEngine.importAudioUriToWav(uri)
+            if (wav == null) {
+                _isAnalyzingAudio.value = false
+                showToast("Could not decode audio file")
+                return@launch
+            }
+            val analysis = audioEngine.analyzeAudioWav(wav, speakerCount)
+            _stagedAudioFile.value = wav
+            _stagedAudioName.value = displayName
+            _stagedAudioAnalysis.value = analysis
+            _isAnalyzingAudio.value = false
+            if (autoBuildIfTranscriptReady && transcript.isNotBlank()) {
+                buildAudioToVideo(null, title, transcript, speakerCount, ratio)
+            } else {
+                showToast("Analyzed ${String.format("%.1fs", analysis.durationSec)} (${analysis.utterances.size} speech segments)")
+            }
+        }
+    }
+
+    fun reanalyzeStagedAudio(speakerCount: Int) {
+        val wav = _stagedAudioFile.value ?: return
+        if (!wav.exists()) return
+        viewModelScope.launch {
+            _isAnalyzingAudio.value = true
+            _stagedAudioAnalysis.value = audioEngine.analyzeAudioWav(wav, speakerCount)
+            _isAnalyzingAudio.value = false
+        }
+    }
+
+    private suspend fun attachAudioFile(file: File, name: String, autoSyncScenes: Boolean = true) {
         val analysis = audioEngine.analyzeAudioWav(file)
         _audioAnalysis.value = analysis
-        _project.update {
-            it.copy(audioPath = file.absolutePath, audioName = name)
+        if (autoSyncScenes && _project.value.sceneCount > 0) {
+            pushUndo()
+            val synced = audioEngine.alignExistingProjectToAudio(
+                project = _project.value,
+                wavPath = file.absolutePath,
+                wavName = name,
+                analysis = analysis
+            )
+            _project.value = synced
+            _playTimeSec.value = 0f
+            _selectedSceneIdx.value = 0
+            updateLiveAudioAmp(synced, 0f)
+            showToast("Auto-synced ${synced.sceneCount} scenes to ${String.format("%.1fs", analysis.durationSec)} audio")
+        } else {
+            _project.update {
+                it.copy(audioPath = file.absolutePath, audioName = name, audioOffsetSec = 0f)
+            }
+            showToast("Audio attached (${String.format("%.1fs", analysis.durationSec)})")
         }
-        showToast("Audio attached (${String.format("%.1fs", analysis.durationSec)})")
     }
 
     fun removeAttachedAudio() {
         audioEngine.stopPlayback()
         _audioAnalysis.value = null
+        _audioAmplitude.value = -1f
         _project.update { it.copy(audioPath = null, audioName = null, audioOffsetSec = 0f) }
         showToast("Audio removed")
     }
@@ -568,54 +664,75 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
                 pitchShift = _project.value.voicePitch,
                 speedScale = _project.value.voiceoverSpeed
             )
-            attachAudioFile(processed, "${_project.value.audioName ?: "Voice"} (Processed)")
+            attachAudioFile(processed, "${_project.value.audioName ?: "Voice"} (Processed)", autoSyncScenes = true)
         }
     }
 
     fun syncScenesToAudioDuration() {
         val analysis = _audioAnalysis.value ?: return
-        val audioDur = analysis.durationSec
-        if (audioDur < 1f) return
         val proj = _project.value
-        val curTotal = proj.totalDurationSec.coerceAtLeast(1f)
-        val factor = (audioDur / curTotal).coerceIn(0.4f, 3.0f)
+        val path = proj.audioPath ?: return
+        if (analysis.durationSec < 0.5f) return
 
         pushUndo()
-        if (proj.mode == VideoMode.CARTOON_2D) {
-            val updated = proj.cartoonScenes.map { it.copy(durationSec = (it.durationSec * factor).coerceIn(1.5f, 18f)) }
-            _project.value = proj.copy(cartoonScenes = updated)
-        } else {
-            val updated = proj.textMotionScenes.map { it.copy(durationSec = (it.durationSec * factor).coerceIn(1.5f, 15f)) }
-            _project.value = proj.copy(textMotionScenes = updated)
-        }
-        showToast("Scenes synced to ${String.format("%.1fs", audioDur)} audio")
+        val synced = audioEngine.alignExistingProjectToAudio(
+            project = proj,
+            wavPath = path,
+            wavName = proj.audioName ?: "Audio",
+            analysis = analysis
+        )
+        _project.value = synced
+        _playTimeSec.value = 0f
+        _selectedSceneIdx.value = 0
+        updateLiveAudioAmp(synced, 0f)
+        showToast("Exact-synced ${synced.sceneCount} scenes to ${String.format("%.1fs", analysis.durationSec)} pauses")
     }
 
     fun buildAudioToVideo(uri: Uri?, title: String, transcript: String, speakerCount: Int, ratio: AspectRatio) {
         viewModelScope.launch {
-            val wavFile = if (uri != null) {
-                audioEngine.importAudioUriToWav(uri)
-            } else {
-                _project.value.audioPath?.let { File(it) }?.takeIf { it.exists() }
+            _isAnalyzingAudio.value = true
+            val staged = _stagedAudioFile.value?.takeIf { it.exists() }
+            val wavFile: File?
+            val displayName: String
+            when {
+                uri != null -> {
+                    displayName = audioEngine.resolveDisplayName(uri)
+                    wavFile = audioEngine.importAudioUriToWav(uri)
+                }
+                staged != null -> {
+                    wavFile = staged
+                    displayName = _stagedAudioName.value ?: staged.name
+                }
+                else -> {
+                    wavFile = _project.value.audioPath?.let { File(it) }?.takeIf { it.exists() }
+                    displayName = _project.value.audioName ?: wavFile?.name ?: "Audio"
+                }
             }
             if (wavFile == null) {
+                _isAnalyzingAudio.value = false
                 showToast("Please select or record an audio file first")
                 return@launch
             }
             val analysis = audioEngine.analyzeAudioWav(wavFile, speakerCount)
             _audioAnalysis.value = analysis
+            _stagedAudioFile.value = wavFile
+            _stagedAudioName.value = displayName
+            _stagedAudioAnalysis.value = analysis
+
             val newProj = audioEngine.buildAudioToVideoProject(
                 title = title,
                 transcript = transcript,
                 wavPath = wavFile.absolutePath,
-                wavName = wavFile.name,
+                wavName = displayName,
                 analysis = analysis,
                 ratio = ratio
             )
             _project.value = newProj
             _playTimeSec.value = 0f
             _selectedSceneIdx.value = 0
-            showToast("Generated ${newProj.sceneCount} lip-synced scenes")
+            updateLiveAudioAmp(newProj, 0f)
+            _isAnalyzingAudio.value = false
+            showToast("Auto-matched ${newProj.sceneCount} scenes to ${String.format("%.1fs", analysis.durationSec)}")
             navigateTo(StudioRoute.PREVIEW)
             play()
         }

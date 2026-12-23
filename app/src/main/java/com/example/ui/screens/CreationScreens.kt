@@ -31,6 +31,7 @@ import com.example.ui.components.AccentPrimaryButton
 import com.example.ui.components.MotionXCanvasStage
 import com.example.ui.components.RatioSelectorRow
 import com.example.ui.components.StudioCard
+import com.example.ui.components.WaveformVisualizer
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.viewmodel.MotionXViewModel
 import com.example.viewmodel.StudioRoute
@@ -768,21 +769,51 @@ fun AudioToVideoScreen(
 ) {
     val context = LocalContext.current
     val isRecording by vm.isRecording.collectAsState()
+    val isAnalyzing by vm.isAnalyzingAudio.collectAsState()
+    val stagedAnalysis by vm.stagedAudioAnalysis.collectAsState()
+    val stagedName by vm.stagedAudioName.collectAsState()
     val project by vm.project.collectAsState()
 
     var selectedAudioUri by remember { mutableStateOf<Uri?>(null) }
-    var audioLabel by remember { mutableStateOf(project.audioName ?: "No audio selected yet") }
+    var audioLabel by remember(stagedName, project.audioName) {
+        mutableStateOf(stagedName ?: project.audioName ?: "No audio selected yet")
+    }
     var title by remember { mutableStateOf("") }
     var transcript by remember { mutableStateOf("") }
     var speakerCount by remember { mutableIntStateOf(0) }
     var ratio by remember { mutableStateOf(vm.settings.value.defaultRatio) }
+    var autoBuildOnUpload by remember { mutableStateOf(true) }
+
+    val parsedLines = remember(transcript) {
+        StoryAndJsonEngine.splitSmartLines(transcript)
+    }
+
+    val previewBoundaries = remember(stagedAnalysis, parsedLines) {
+        val analysis = stagedAnalysis ?: return@remember emptyList()
+        val lines = if (parsedLines.isNotEmpty()) parsedLines else analysis.utterances.map { "" }
+        vm.computeMatchedBoundariesPreview(lines, analysis)
+    }
+
+    val previewCutFractions = remember(stagedAnalysis, previewBoundaries) {
+        val dur = stagedAnalysis?.durationSec?.coerceAtLeast(0.5f) ?: return@remember emptyList()
+        if (previewBoundaries.size <= 2) emptyList()
+        else previewBoundaries.drop(1).dropLast(1).map { (it / dur).coerceIn(0f, 1f) }
+    }
 
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
             selectedAudioUri = uri
-            audioLabel = uri.lastPathSegment?.substringAfterLast('/') ?: "Selected audio file"
+            audioLabel = "Analyzing uploaded audio..."
+            vm.stageAudioForA2V(
+                uri = uri,
+                speakerCount = speakerCount,
+                autoBuildIfTranscriptReady = autoBuildOnUpload,
+                title = title,
+                transcript = transcript,
+                ratio = ratio
+            )
         }
     }
 
@@ -804,7 +835,7 @@ fun AudioToVideoScreen(
             StudioCard {
                 Text("Audio-to-Video Studio (Voice Only)", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "Upload MP3, WAV, M4A, or record your voice. MotionX detects speech pauses and clusters voice pitch into 1–3 lip-synced characters automatically.",
+                    "Upload MP3, WAV, M4A, or record your voice. Auto-detects speech pauses & RMS valleys and locks every subtitle and scene directly to your audio.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -824,11 +855,55 @@ fun AudioToVideoScreen(
                     ) {
                         Icon(Icons.Filled.AudioFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Column(Modifier.weight(1f)) {
-                            Text("Choose Audio File", style = MaterialTheme.typography.titleSmall)
-                            Text(audioLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Choose Audio File (Auto-Match)", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                if (isAnalyzing) "Decoding & aligning pauses..." else audioLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        Icon(Icons.Outlined.UploadFile, contentDescription = null)
+                        if (isAnalyzing) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.UploadFile, contentDescription = null)
+                        }
                     }
+                }
+
+                stagedAnalysis?.let { analysis ->
+                    WaveformVisualizer(
+                        peaks = analysis.peaks,
+                        progressFraction = 0f,
+                        sceneBoundariesFraction = previewCutFractions
+                    )
+                    Text(
+                        "Matched: ${String.format("%.1fs", analysis.durationSec)} • ${analysis.utterances.size} speech pauses • ${analysis.utterances.map { it.speakerCluster }.distinct().size} pitch voice(s)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (previewBoundaries.size >= 2) {
+                        val lineCount = previewBoundaries.size - 1
+                        val previewSummary = (0 until lineCount.coerceAtMost(6)).joinToString("  •  ") { idx ->
+                            "#${idx + 1}: ${String.format("%.1f", previewBoundaries[idx])}–${String.format("%.1f", previewBoundaries[idx + 1])}s"
+                        } + if (lineCount > 6) "  •  +${lineCount - 6} more" else ""
+                        Text(
+                            previewSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Auto-build when audio uploads (if script ready)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = autoBuildOnUpload,
+                        onCheckedChange = { autoBuildOnUpload = it }
+                    )
                 }
 
                 OutlinedButton(
@@ -856,22 +931,57 @@ fun AudioToVideoScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Transcript / Subtitles", style = MaterialTheme.typography.titleSmall)
+                    if (project.sceneCount > 0) {
+                        TextButton(
+                            onClick = {
+                                val loaded = if (project.mode == VideoMode.CARTOON_2D) {
+                                    project.cartoonScenes
+                                        .filter { !it.isTitleCard && it.text.isNotBlank() }
+                                        .joinToString("\n") { sc ->
+                                            if (sc.speaker.isNotBlank() && !sc.speaker.equals("Narrator", true)) {
+                                                "${sc.speaker}: ${sc.text}"
+                                            } else sc.text
+                                        }
+                                } else {
+                                    project.textMotionScenes.joinToString("\n") { it.spokenLine }
+                                }
+                                if (loaded.isNotBlank()) transcript = loaded
+                                if (title.isBlank()) title = project.title
+                            },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) { Text("Load Current Script") }
+                    }
+                }
+
                 OutlinedTextField(
                     value = transcript,
                     onValueChange = { transcript = it },
-                    label = { Text("Optional Transcript (One line = One scene)") },
+                    label = { Text("One line = One synced subtitle & scene") },
                     placeholder = { Text("Rafi: Hey Mina, listen to this!\nMina: That sounds amazing!") },
                     minLines = 3,
-                    maxLines = 6,
+                    maxLines = 8,
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 Text("Speakers", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     listOf(0 to "Auto Pitch", 1 to "1 Speaker", 2 to "2 Speakers", 3 to "3 Speakers").forEach { (cnt, lbl) ->
                         FilterChip(
                             selected = speakerCount == cnt,
-                            onClick = { speakerCount = cnt },
+                            onClick = {
+                                speakerCount = cnt
+                                if (stagedAnalysis != null) vm.reanalyzeStagedAudio(cnt)
+                            },
                             label = { Text(lbl) },
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         )
@@ -882,7 +992,7 @@ fun AudioToVideoScreen(
                 RatioSelectorRow(selected = ratio, onSelect = { ratio = it })
 
                 AccentPrimaryButton(
-                    text = "Analyze Voice & Create Video",
+                    text = if (isAnalyzing) "Analyzing Audio..." else "Sync Subtitles & Create Video",
                     icon = Icons.Filled.GraphicEq,
                     onClick = { vm.buildAudioToVideo(selectedAudioUri, title, transcript, speakerCount, ratio) },
                     testTag = "a2v_build_button"

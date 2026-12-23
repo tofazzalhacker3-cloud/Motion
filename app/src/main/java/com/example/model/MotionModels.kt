@@ -599,8 +599,24 @@ data class AudioAnalysisResult(
     val durationSec: Float,
     val sampleRate: Int,
     val peaks: List<Float>,
-    val utterances: List<UtteranceSegment>
-)
+    val utterances: List<UtteranceSegment>,
+    val rmsEnvelope: List<Float> = emptyList(),
+    val envelopeStepSec: Float = 0.05f
+) {
+    /**
+     * Smooth normalized vocal amplitude (0f..1f) at any timestamp inside the audio file.
+     * Returns -1f when no envelope is present so callers can fall back gracefully.
+     */
+    fun amplitudeAt(audioTimeSec: Float): Float {
+        if (rmsEnvelope.isEmpty() || envelopeStepSec <= 0f) return -1f
+        if (audioTimeSec < 0f || audioTimeSec > durationSec) return 0f
+        val pos = audioTimeSec / envelopeStepSec
+        val i0 = pos.toInt().coerceIn(0, rmsEnvelope.lastIndex)
+        val i1 = (i0 + 1).coerceAtMost(rmsEnvelope.lastIndex)
+        val frac = (pos - i0).coerceIn(0f, 1f)
+        return (rmsEnvelope[i0] * (1f - frac) + rmsEnvelope[i1] * frac).coerceIn(0f, 1f)
+    }
+}
 
 data class StockStoryTemplate(
     val id: String,

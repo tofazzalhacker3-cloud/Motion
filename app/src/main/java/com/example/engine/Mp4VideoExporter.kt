@@ -157,8 +157,18 @@ object Mp4VideoExporter {
             for (frameIdx in 0 until totalFrames) {
                 val tSec = frameIdx.toFloat() / fps.toFloat()
                 val amp = if (pcmSamples != null) {
-                    val sampleIdx = ((tSec - project.audioOffsetSec) * AudioStudioEngine.SAMPLE_RATE).roundToInt()
-                    if (sampleIdx in pcmSamples.indices) (kotlin.math.abs(pcmSamples[sampleIdx].toInt()) / 12000f).coerceIn(0f, 1f) else 0f
+                    val center = ((tSec - project.audioOffsetSec) * AudioStudioEngine.SAMPLE_RATE).roundToInt()
+                    val halfWin = (0.02f * AudioStudioEngine.SAMPLE_RATE).roundToInt()
+                    val s0 = (center - halfWin).coerceAtLeast(0)
+                    val s1 = (center + halfWin).coerceAtMost(pcmSamples.size)
+                    if (s1 > s0) {
+                        var sumSq = 0.0
+                        for (k in s0 until s1) {
+                            val v = pcmSamples[k] / 32768.0
+                            sumSq += v * v
+                        }
+                        (kotlin.math.sqrt(sumSq / (s1 - s0)).toFloat() * 4.2f).coerceIn(0f, 1f)
+                    } else 0f
                 } else -1f
 
                 val canvas = inputSurface.lockCanvas(null)

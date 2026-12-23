@@ -55,6 +55,7 @@ fun PreviewStudioScreen(
     val selectedIdx by vm.selectedSceneIdx.collectAsState()
     val customChars by vm.customCharacters.collectAsState()
     val audioAnalysis by vm.audioAnalysis.collectAsState()
+    val audioAmplitude by vm.audioAmplitude.collectAsState()
     val isRecording by vm.isRecording.collectAsState()
     val isSynthesizing by vm.isSynthesizingVoice.collectAsState()
     val isExporting by vm.isExporting.collectAsState()
@@ -104,7 +105,8 @@ fun PreviewStudioScreen(
             MotionXCanvasStage(
                 project = project,
                 timeSec = playTime,
-                customCharacters = customChars
+                customCharacters = customChars,
+                audioAmplitude = audioAmplitude
             )
         }
 
@@ -233,16 +235,19 @@ fun PreviewStudioScreen(
                 ) {
                     OutlinedButton(
                         onClick = { vm.exportAndShareThumbnail() },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) { Text("Thumbnail") }
+                    ) { Text("Thumb", maxLines = 1, softWrap = false) }
                     OutlinedButton(
                         onClick = { vm.exportAndShareSrt() },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) { Text(".SRT") }
+                    ) { Text(".SRT", maxLines = 1, softWrap = false) }
                     OutlinedButton(
                         onClick = { vm.exportAndShareProjectJson() },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) { Text(".JSON") }
+                    ) { Text(".JSON", maxLines = 1, softWrap = false) }
                 }
                 OutlinedButton(
                     onClick = { vm.saveCurrentProject() },
@@ -296,15 +301,24 @@ fun PreviewStudioScreen(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val timedScript = report.timedSyncScript
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
                         onClick = { vm.copyToClipboard("Clean Voiceover", cleanScript, "Copied pure voiceover script (no extra text)") },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) { Text("Copy Clean") }
+                    ) { Text("Clean", maxLines = 1, softWrap = false) }
                     OutlinedButton(
                         onClick = { vm.copyToClipboard("Emotion Slower Voiceover", emotionScript, "Copied emotion + slower script") },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) { Text("Copy Emotion") }
+                    ) { Text("Emotion", maxLines = 1, softWrap = false) }
+                    OutlinedButton(
+                        onClick = { vm.copyToClipboard("Timed Sync Voiceover", timedScript, "Copied exact timestamp-matched voiceover script") },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Timed", maxLines = 1, softWrap = false) }
                 }
 
                 Button(
@@ -341,8 +355,13 @@ fun PreviewStudioScreen(
                         progressFraction = (playTime / project.totalDurationSec.coerceAtLeast(1f)).coerceIn(0f, 1f),
                         sceneBoundariesFraction = sceneBoundaries
                     )
+                    val totalMatch = kotlin.math.abs(project.totalDurationSec - analysis.durationSec) < 0.25f
                     Text(
-                        "Attached Audio: ${project.audioName ?: "Voice"} (${String.format("%.1fs", analysis.durationSec)})",
+                        text = if (totalMatch) {
+                            "Synced: ${project.audioName ?: "Voice"} • ${String.format("%.1fs", analysis.durationSec)} (${analysis.utterances.size} pauses)"
+                        } else {
+                            "Attached: ${project.audioName ?: "Voice"} (${String.format("%.1fs", analysis.durationSec)}) — tap Sync Exact"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -393,7 +412,7 @@ fun PreviewStudioScreen(
                         OutlinedButton(
                             onClick = { vm.syncScenesToAudioDuration() },
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) { Text("Sync Scenes") }
+                        ) { Text("Sync Exact") }
                         OutlinedButton(
                             onClick = { vm.removeAttachedAudio() },
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp)
@@ -682,7 +701,11 @@ fun VoiceoverScriptScreen(
         }
     }
 
-    val activeScript = if (scriptTab == 0) report.cleanScript else report.emotionSlowerScript
+    val activeScript = when (scriptTab) {
+        0 -> report.cleanScript
+        1 -> report.emotionSlowerScript
+        else -> report.timedSyncScript
+    }
 
     LazyColumn(
         modifier = modifier
@@ -786,18 +809,27 @@ fun VoiceoverScriptScreen(
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     FilterChip(
                         selected = scriptTab == 0,
                         onClick = { scriptTab = 0 },
-                        label = { Text("Clean (No Extra Text)") },
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("tab_clean_voiceover")
+                        label = { Text("Clean (No Extra)") },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("tab_clean_voiceover")
                     )
                     FilterChip(
                         selected = scriptTab == 1,
                         onClick = { scriptTab = 1 },
                         label = { Text("Emotion + Slower") },
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("tab_emotion_voiceover")
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("tab_emotion_voiceover")
+                    )
+                    FilterChip(
+                        selected = scriptTab == 2,
+                        onClick = { scriptTab = 2 },
+                        label = { Text("Timed Sync") },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("tab_timed_voiceover")
                     )
                 }
 
@@ -816,13 +848,21 @@ fun VoiceoverScriptScreen(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AccentPrimaryButton(
-                        text = if (scriptTab == 0) "Copy Clean Script" else "Copy Emotion Script",
+                        text = when (scriptTab) {
+                            0 -> "Copy Clean Script"
+                            1 -> "Copy Emotion Script"
+                            else -> "Copy Timed Sync Script"
+                        },
                         icon = Icons.Filled.ContentCopy,
                         onClick = {
                             vm.copyToClipboard(
                                 "Voiceover Script",
                                 activeScript,
-                                if (scriptTab == 0) "Copied pure script (no extra text)" else "Copied emotion + slower script"
+                                when (scriptTab) {
+                                    0 -> "Copied pure script (no extra text)"
+                                    1 -> "Copied emotion + slower script"
+                                    else -> "Copied exact timestamp-matched voiceover script"
+                                }
                             )
                         },
                         modifier = Modifier.weight(1f),
@@ -888,7 +928,7 @@ fun VoiceoverScriptScreen(
                 ) {
                     Column(Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
-                            "Line ${idx + 1} • ${item.language.label} • ${item.emotion.label} (${item.emotion.voiceCue}, slower)",
+                            "#${idx + 1} • ${String.format("%.1f–%.1fs", item.startSec, item.endSec)} • ${String.format("%.2fx", item.suggestedRate)} • ${item.language.label} • ${item.emotion.label}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )

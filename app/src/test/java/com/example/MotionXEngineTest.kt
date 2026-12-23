@@ -353,4 +353,239 @@ class MotionXEngineTest {
         assertEquals(CharacterAction.TALK, s1Mina.action)
         assertEquals(CharacterAction.IDLE, s1Rafi.action)
     }
+
+    private fun buildSyntheticPcm(sampleRate: Int, segments: List<Triple<Float, Float, Float>>): ShortArray {
+        val totalDur = segments.maxOfOrNull { it.second } ?: 0f
+        val pcm = ShortArray((totalDur * sampleRate).toInt())
+        for ((startSec, endSec, amp) in segments) {
+            if (amp <= 0f) continue
+            val s0 = (startSec * sampleRate).toInt().coerceIn(0, pcm.size)
+            val s1 = (endSec * sampleRate).toInt().coerceIn(s0, pcm.size)
+            for (i in s0 until s1) {
+                val t = i.toDouble() / sampleRate
+                pcm[i] = (kotlin.math.sin(2.0 * Math.PI * 200.0 * t) * amp * 26000.0).toInt().toShort()
+            }
+        }
+        return pcm
+    }
+
+    @Test
+    fun parseWavBytes_skipsListAndJunkMetadataChunksBeforeData() {
+        val sampleRate = 44100
+        val sampleCount = 4410 // 0.1s
+        val samples = ShortArray(sampleCount) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 440.0 * i / sampleRate) * 18000.0).toInt().toShort()
+        }
+        val junkPayload = ByteArray(10) { 0x42 }
+        val listPayload = "INFOISFTLavf".toByteArray(Charsets.US_ASCII)
+        val dataBytes = sampleCount * 2
+        val totalPayload = 4 + (8 + 16) + (8 + junkPayload.size) + (8 + listPayload.size) + (8 + dataBytes)
+        val bb = java.nio.ByteBuffer.allocate(8 + totalPayload).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        bb.put("RIFF".toByteArray(Charsets.US_ASCII))
+        bb.putInt(totalPayload)
+        bb.put("WAVE".toByteArray(Charsets.US_ASCII))
+        bb.put("fmt ".toByteArray(Charsets.US_ASCII))
+        bb.putInt(16)
+        bb.putShort(1)
+        bb.putShort(1)
+        bb.putInt(sampleRate)
+        bb.putInt(sampleRate * 2)
+        bb.putShort(2)
+        bb.putShort(16)
+        bb.put("JUNK".toByteArray(Charsets.US_ASCII))
+        bb.putInt(junkPayload.size)
+        bb.put(junkPayload)
+        bb.put("LIST".toByteArray(Charsets.US_ASCII))
+        bb.putInt(listPayload.size)
+        bb.put(listPayload)
+        bb.put("data".toByteArray(Charsets.US_ASCII))
+        bb.putInt(dataBytes)
+        samples.forEach { bb.putShort(it) }
+
+        val engine = AudioStudioEngine(org.robolectric.RuntimeEnvironment.getApplication())
+        val decoded = engine.parseWavBytesToMono44100(bb.array())
+        assertEquals(sampleCount, decoded.size)
+        assertEquals(samples[100], decoded[100])
+        assertEquals(samples[2000], decoded[2000])
+    }
+
+    @Test
+    fun analyzePcmSamples_detectsSpeechBursts_filtersShortClicks_andBuildsEnvelope() {
+        val sr = 44100
+        // 0-0.6 silence, 0.6-0.68 short click (<0.18s), 1.2-2.6 speech 1, 2.6-3.3 silence, 3.3-4.8 speech 2, 4.8-5.2 silence
+        val pcm = buildSyntheticPcm(
+            sr,
+            listOf(
+                Triple(0f, 0.6f, 0f),
+                Triple(0.6f, 0.68f, 0.9f),
+                Triple(1.2f, 2.6f, 0.85f),
+                Triple(2.6f, 3.3f, 0f),
+                Triple(3.3f, 4.8f, 0.80f),
+                Triple(4.8f, 5.2f, 0f)
+            )
+        )
+        val engine = AudioStudioEngine(org.robolectric.RuntimeEnvironment.getApplication())
+        val analysis = engine.analyzePcmSamples(pcm, sr, targetSpeakers = 1)
+
+        assertEquals(5.2f, analysis.durationSec, 0.05f)
+        assertEquals(2, analysis.utterances.size)
+        assertEquals(1.2f, analysis.utterances[0].startSec, 0.15f)
+        assertEquals(2.6f, analysis.utterances[0].endSec, 0.15f)
+        assertEquals(3.3f, analysis.utterances[1].startSec, 0.15f)
+        assertEquals(4.8f, analysis.utterances[1].endSec, 0.15f)
+        assertTrue(analysis.rmsEnvelope.isNotEmpty())
+        assertTrue(analysis.amplitudeAt(1.9f) > 0.5f)
+        assertTrue(analysis.amplitudeAt(0.2f) < 0.05f)
+        assertTrue(analysis.amplitudeAt(2.95f) < 0.05f)
+    }
+
+    @Test
+    fun computeExactBoundaries_zeroDriftAcrossAllThreeCases() {
+        val engine = AudioStudioEngine(org.robolectric.RuntimeEnvironment.getApplication())
+        // Case 1: lines == utterances -> exact pause midpoints
+        val utts2 = listOf(
+            UtteranceSegment(0.5f, 2.0f, 130f, 0),
+            UtteranceSegment(3.0f, 5.0f, 210f, 1)
+        )
+        val a2 = AudioAnalysisResult(6.0f, 44100, emptyList(), utts2, List(120) { 0.5f }, 0.05f)
+        val b1 = engine.computeExactBoundaries(listOf("First line", "Second line"), a2)
+        assertEquals(3, b1.size)
+        assertEquals(0f, b1.first(), 0.001f)
+        assertEquals(2.5f, b1[1], 0.01f)
+        assertEquals(6.0f, b1.last(), 0.001f)
+
+        // Case 2: utterances > lines -> DP partition merges small pause and preserves long pause cut
+        val utts4 = listOf(
+            UtteranceSegment(0.2f, 1.4f, 130f, 0),
+            UtteranceSegment(1.8f, 3.0f, 130f, 0),
+            UtteranceSegment(4.2f, 5.6f, 210f, 1),
+            UtteranceSegment(6.0f, 7.6f, 210f, 1)
+        )
+        val a4 = AudioAnalysisResult(8.0f, 44100, emptyList(), utts4, List(160) { 0.5f }, 0.05f)
+        val b2 = engine.computeExactBoundaries(
+            listOf("First long line with several words", "Second long line with several words"),
+            a4
+        )
+        assertEquals(3, b2.size)
+        assertEquals(0f, b2.first(), 0.001f)
+        assertEquals(3.6f, b2[1], 0.05f)
+        assertEquals(8.0f, b2.last(), 0.001f)
+
+        // Case 3: lines > utterances -> snaps split to deepest RMS energy valley
+        val env = MutableList(160) { 0.75f }
+        // Place a clear valley around 3.2s (index 64)
+        for (i in 61..67) env[i] = 0.02f
+        // Place a clear valley around 5.8s (index 116)
+        for (i in 113..119) env[i] = 0.02f
+        val a1 = AudioAnalysisResult(
+            8.0f,
+            44100,
+            emptyList(),
+            listOf(UtteranceSegment(0.2f, 7.8f, 140f, 0)),
+            env,
+            0.05f
+        )
+        val b3 = engine.computeExactBoundaries(
+            listOf("আমি বাজারে যাচ্ছি", "সেখানে সবজি কিনব", "তারপর বাড়ি ফিরব"),
+            a1
+        )
+        assertEquals(4, b3.size)
+        assertEquals(0f, b3.first(), 0.001f)
+        assertEquals(8.0f, b3.last(), 0.001f)
+        for (i in 0 until b3.lastIndex) assertTrue(b3[i] < b3[i + 1])
+    }
+
+    @Test
+    fun alignExistingProjectAndBuildA2V_matchDurationExactly_andKeepAllLines() {
+        val engine = AudioStudioEngine(org.robolectric.RuntimeEnvironment.getApplication())
+        val analysis = AudioAnalysisResult(
+            durationSec = 9.0f,
+            sampleRate = 44100,
+            peaks = List(120) { 0.4f },
+            utterances = listOf(
+                UtteranceSegment(1.2f, 3.6f, 130f, 0),
+                UtteranceSegment(4.4f, 6.4f, 220f, 1),
+                UtteranceSegment(7.0f, 8.8f, 135f, 0)
+            ),
+            rmsEnvelope = List(180) { 0.4f },
+            envelopeStepSec = 0.05f
+        )
+
+        val existing = ProjectDocument(
+            title = "Shop Story",
+            mode = VideoMode.CARTOON_2D,
+            cartoonScenes = listOf(
+                CartoonScene(isTitleCard = true, text = "Shop Story", durationSec = 4.0f),
+                CartoonScene(speaker = "Rafi", text = "Hello Mina", durationSec = 2.0f),
+                CartoonScene(speaker = "Mina", text = "Hello Rafi", durationSec = 2.0f),
+                CartoonScene(speaker = "Rafi", text = "Let us work", durationSec = 2.0f)
+            )
+        )
+        val aligned = engine.alignExistingProjectToAudio(existing, "/tmp/test.wav", "test.wav", analysis)
+        assertEquals(0f, aligned.audioOffsetSec, 0.001f)
+        assertEquals(9.0f, aligned.totalDurationSec, 0.05f)
+        assertTrue("Title card should fit inside lead silence", aligned.cartoonScenes[0].durationSec <= 1.3f)
+
+        val transcript = "Rafi: Come to the shop.\nMina: I am already here!\nRafi: Great, open the ledger."
+        val a2v = engine.buildAudioToVideoProject("Ledger", transcript, "/tmp/test.wav", "test.wav", analysis, AspectRatio.RATIO_9_16)
+        assertEquals(3, a2v.cartoonScenes.size)
+        assertEquals(9.0f, a2v.totalDurationSec, 0.05f)
+        assertEquals(0f, a2v.audioOffsetSec, 0.001f)
+        assertFalse(a2v.cartoonScenes.any { it.text.contains("Voice segment") })
+        val s0RafiX = a2v.cartoonScenes[0].actors.first { it.id == "rafi" }.x
+        val s1RafiX = a2v.cartoonScenes[1].actors.first { it.id == "rafi" }.x
+        val s2RafiX = a2v.cartoonScenes[2].actors.first { it.id == "rafi" }.x
+        assertEquals(s0RafiX, s1RafiX, 0.001f)
+        assertEquals(s0RafiX, s2RafiX, 0.001f)
+    }
+
+    @Test
+    fun timedSyncVoiceover_andCcSubtitlesRenderCleanly() {
+        val project = ProjectDocument(
+            title = "Honest Shop",
+            mode = VideoMode.CARTOON_2D,
+            aspectRatio = AspectRatio.RATIO_9_16,
+            cartoonScenes = listOf(
+                CartoonScene(isTitleCard = true, text = "Honest Shop", durationSec = 2.0f),
+                CartoonScene(
+                    speaker = "Rafi",
+                    text = "Every penny we earned is recorded clearly in this book.",
+                    emotion = CharacterEmotion.EMOTIONAL,
+                    bgId = "shop",
+                    durationSec = 4.5f,
+                    motionGraphic = MotionGraphicCard(panelTitle = "Ledger", moneyBadge = "$5,000 Saved"),
+                    actors = listOf(ActorSpec("rafi", "Rafi", 0.34f, action = CharacterAction.WRITE))
+                ),
+                CartoonScene(
+                    speaker = "Mina",
+                    text = "তোমার সততা আমাদের সবচেয়ে বড় শক্তি!",
+                    emotion = CharacterEmotion.HAPPY,
+                    bgId = "shop",
+                    durationSec = 3.5f,
+                    actors = listOf(ActorSpec("mina", "Mina", 0.66f, action = CharacterAction.TALK))
+                )
+            )
+        )
+
+        val report = StoryAndJsonEngine.analyzeVoiceoverProject(project)
+        assertEquals(2, report.lines.size)
+        assertEquals(10.0f, report.totalDurationSec, 0.01f)
+        assertEquals(2.0f, report.lines[0].startSec, 0.01f)
+        assertEquals(6.5f, report.lines[0].endSec, 0.01f)
+        assertEquals(6.5f, report.lines[1].startSec, 0.01f)
+        assertEquals(10.0f, report.lines[1].endSec, 0.01f)
+        assertTrue(report.lines[0].suggestedRate in 0.60f..1.25f)
+        assertTrue(report.timedSyncScript.contains("00:02.0–00:06.5"))
+        assertTrue(report.timedSyncScript.contains("00:06.5–00:10.0"))
+        assertFalse(report.cleanScript.contains("Rafi:"))
+        assertFalse(report.cleanScript.contains("["))
+
+        val bmp = android.graphics.Bitmap.createBitmap(720, 1280, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        SubtitleStyle.entries.forEach { st ->
+            MotionXRenderer.drawFrame(canvas, 720, 1280, project.copy(subtitleStyle = st), 4.0f)
+            MotionXRenderer.drawFrame(canvas, 720, 1280, project.copy(subtitleStyle = st), 8.0f)
+        }
+        bmp.recycle()
+    }
 }

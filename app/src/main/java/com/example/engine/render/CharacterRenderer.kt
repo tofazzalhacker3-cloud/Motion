@@ -237,16 +237,16 @@ internal object CharacterRenderer {
                 )
             }
             CharacterAction.SIT -> PoseRig(
-                legL = 1.48f to 1.45f,
-                legR = 1.42f to 1.42f,
+                legL = 1.48f to -1.45f,
+                legR = 1.42f to -1.42f,
                 armL = (0.35f + gesture * 0.4f) to (-0.85f + gesture),
                 armR = (-0.25f - gesture * 0.3f) to -0.65f,
                 bob = br * 0.5f,
                 sitChair = true
             )
             CharacterAction.EAT -> PoseRig(
-                legL = 1.45f to 1.42f,
-                legR = 1.40f to 1.40f,
+                legL = 1.45f to -1.42f,
+                legR = 1.40f to -1.40f,
                 armL = 0.35f to -0.95f,
                 armR = (-0.55f + sin(t * 5.2f) * 0.22f) to (-1.45f + sin(t * 5.2f) * 0.35f),
                 bob = br * 0.5f,
@@ -266,8 +266,8 @@ internal object CharacterRenderer {
                 )
             }
             CharacterAction.WRITE -> PoseRig(
-                legL = 1.45f to 1.45f,
-                legR = 1.40f to 1.40f,
+                legL = 1.45f to -1.45f,
+                legR = 1.40f to -1.40f,
                 armL = 0.42f to -1.05f,
                 armR = (-0.45f + sin(t * 8f) * 0.08f) to (-1.15f + cos(t * 9f) * 0.1f),
                 bob = br * 0.5f,

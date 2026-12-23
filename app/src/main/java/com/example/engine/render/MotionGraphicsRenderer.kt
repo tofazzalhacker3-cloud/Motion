@@ -118,7 +118,7 @@ internal object MotionGraphicsRenderer {
         val cardW = min(w * 0.42f, unit * 0.52f).coerceAtLeast(210f)
         val cardH = min(h * 0.36f, unit * 0.44f).coerceAtLeast(170f)
         val cx = w - cardW - w * 0.04f
-        val cy = h * 0.13f + (1f - enter) * -32f
+        val cy = h * 0.045f + (1f - enter) * -28f
         val accentCol = mg.panelColorHex.toInt()
 
         canvas.save()
@@ -379,48 +379,144 @@ internal object MotionGraphicsRenderer {
         style: SubtitleStyle,
         progress: Float
     ) {
-        val displayLine = if (speaker.isNotBlank() && !speaker.equals("Narrator", true)) "$speaker: $text" else text
-        val boxW = w * 0.88f
-        val fontSize = min(w, h) * 0.035f
-        textPaint.textSize = fontSize
-        textPaint.color = Color.WHITE
-        textPaint.textAlign = Paint.Align.LEFT
-        val layout = StaticLayout.Builder.obtain(displayLine, 0, displayLine.length, textPaint, boxW.toInt().coerceAtLeast(100))
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setLineSpacing(4f, 1.1f)
-            .build()
+        val cleanText = text.trim()
+        if (cleanText.isBlank()) return
+        val unit = min(w, h)
+        val fontSize = (unit * 0.036f).coerceIn(14f, 34f)
+        val maxTextW = (w * 0.86f).coerceAtLeast(140f)
+        val words = cleanText.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return
 
-        val padX = 24f
-        val padY = 14f
-        val bottomMargin = h * 0.045f
-        val rectTop = (h - bottomMargin - layout.height - padY * 2).coerceAtLeast(h * 0.64f)
-        val rect = RectF((w - boxW) / 2f - padX, rectTop, (w + boxW) / 2f + padX, rectTop + layout.height + padY * 2)
-
-        when (style) {
-            SubtitleStyle.MINIMAL -> Unit
-            SubtitleStyle.PILL -> drawRR(canvas, rect.left, rect.top, rect.width(), rect.height(), 36f, Color.argb(200, 17, 24, 39))
-            SubtitleStyle.BOX -> {
-                fillPaint.color = Color.argb(235, 0, 0, 0)
-                canvas.drawRect(rect, fillPaint)
+        // Length-weighted active word index synced tightly to scene playback progress
+        val weights = words.map { it.length.coerceAtLeast(2).toFloat() }
+        val totalW = weights.sum().coerceAtLeast(1f)
+        val targetW = progress.coerceIn(0f, 0.9999f) * totalW
+        var acc = 0f
+        var activeIdx = words.lastIndex
+        for (i in words.indices) {
+            acc += weights[i]
+            if (targetW < acc) {
+                activeIdx = i
+                break
             }
-            SubtitleStyle.CINEMATIC -> {
-                fillPaint.color = Color.BLACK
-                canvas.drawRect(0f, h - layout.height - bottomMargin - padY * 2, w, h, fillPaint)
-            }
-            SubtitleStyle.KARAOKE -> {
-                drawRR(canvas, rect.left, rect.top, rect.width(), rect.height(), 20f, Color.argb(215, 23, 31, 71), Color.rgb(255, 183, 3), 3f)
-            }
-            SubtitleStyle.CLASSIC -> drawRR(canvas, rect.left, rect.top, rect.width(), rect.height(), 18f, Color.argb(190, 11, 16, 38))
         }
 
-        canvas.save()
-        canvas.translate((w - boxW) / 2f, rectTop + padY)
-        layout.draw(canvas)
-        canvas.restore()
+        // Bold crisp CC typeface with high readability on both English & Bangla scripts
+        val oldTypeface = textPaint.typeface
+        val oldShadow = textPaint.color
+        textPaint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+        textPaint.textSize = fontSize
+        textPaint.textAlign = Paint.Align.LEFT
+
+        // Greedy balanced wrapping preserving word indices for crisp per-word coloring
+        val spaceW = textPaint.measureText(" ")
+        data class IndexedWord(val index: Int, val text: String, val width: Float)
+        val lines = mutableListOf<MutableList<IndexedWord>>()
+        var curLine = mutableListOf<IndexedWord>()
+        var curW = 0f
+        words.forEachIndexed { idx, word ->
+            val ww = textPaint.measureText(word)
+            val needed = if (curLine.isEmpty()) ww else curW + spaceW + ww
+            if (curLine.isNotEmpty() && needed > maxTextW) {
+                lines.add(curLine)
+                curLine = mutableListOf(IndexedWord(idx, word, ww))
+                curW = ww
+            } else {
+                curLine.add(IndexedWord(idx, word, ww))
+                curW = needed
+            }
+        }
+        if (curLine.isNotEmpty()) lines.add(curLine)
+
+        val visibleLines = if (lines.size <= 3) lines else {
+            val activeLineIdx = lines.indexOfFirst { ln -> ln.any { it.index == activeIdx } }.coerceAtLeast(0)
+            val start = (activeLineIdx - 1).coerceIn(0, lines.size - 3)
+            lines.subList(start, start + 3)
+        }
+
+        val widestLine = visibleLines.maxOf { ln ->
+            ln.sumOf { it.width.toDouble() }.toFloat() + spaceW * (ln.size - 1).coerceAtLeast(0)
+        }
+        val lineH = fontSize * 1.32f
+        val textBlockH = visibleLines.size * lineH
+        val padX = (unit * 0.036f).coerceIn(14f, 28f)
+        val padY = (unit * 0.020f).coerceIn(9f, 18f)
+        val bottomMargin = h * 0.052f
+
+        val boxW = (widestLine + padX * 2f).coerceAtMost(w * 0.94f)
+        val boxH = textBlockH + padY * 2f
+        val boxLeft = (w - boxW) * 0.5f
+        val boxTop = (h - bottomMargin - boxH).coerceAtLeast(h * 0.66f)
+        val cornerR = if (style == SubtitleStyle.PILL) boxH * 0.45f else (unit * 0.026f).coerceIn(10f, 22f)
+
+        // Subtle dark drop shadow behind CC container for separation on bright floors/walls
+        when (style) {
+            SubtitleStyle.MINIMAL -> Unit
+            SubtitleStyle.BOX -> {
+                drawRR(canvas, boxLeft + 2f, boxTop + 4f, boxW, boxH, 6f, Color.argb(95, 0, 0, 0))
+                drawRR(canvas, boxLeft, boxTop, boxW, boxH, 6f, Color.argb(232, 8, 10, 14))
+            }
+            SubtitleStyle.CINEMATIC -> {
+                fillPaint.shader = android.graphics.LinearGradient(
+                    0f, boxTop - h * 0.045f, 0f, h,
+                    intArrayOf(Color.TRANSPARENT, Color.argb(215, 0, 0, 0), Color.argb(242, 0, 0, 0)),
+                    floatArrayOf(0f, 0.38f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, boxTop - h * 0.045f, w, h, fillPaint)
+                fillPaint.shader = null
+            }
+            SubtitleStyle.KARAOKE -> {
+                drawRR(canvas, boxLeft + 2f, boxTop + 4f, boxW, boxH, cornerR, Color.argb(95, 0, 0, 0))
+                drawRR(canvas, boxLeft, boxTop, boxW, boxH, cornerR, Color.argb(222, 14, 18, 30), Color.argb(210, 255, 214, 10), 2.2f)
+            }
+            SubtitleStyle.PILL -> {
+                drawRR(canvas, boxLeft + 2f, boxTop + 4f, boxW, boxH, cornerR, Color.argb(90, 0, 0, 0))
+                drawRR(canvas, boxLeft, boxTop, boxW, boxH, cornerR, Color.argb(210, 12, 15, 24), Color.argb(55, 255, 255, 255), 1.2f)
+            }
+            SubtitleStyle.CLASSIC -> {
+                drawRR(canvas, boxLeft + 2f, boxTop + 4f, boxW, boxH, cornerR, Color.argb(90, 0, 0, 0))
+                drawRR(canvas, boxLeft, boxTop, boxW, boxH, cornerR, Color.argb(206, 12, 14, 20), Color.argb(48, 255, 255, 255), 1.2f)
+            }
+        }
+
+        val activeColor = Color.rgb(255, 214, 10)
+        val spokenColor = Color.WHITE
+        val upcomingColor = Color.argb(232, 235, 240, 248)
+        val useWordHighlight = style == SubtitleStyle.KARAOKE || style == SubtitleStyle.CLASSIC || style == SubtitleStyle.PILL || style == SubtitleStyle.CINEMATIC
+
+        if (style == SubtitleStyle.MINIMAL) {
+            textPaint.setShadowLayer(6f, 0f, 2f, Color.argb(230, 0, 0, 0))
+        } else {
+            textPaint.setShadowLayer(2f, 0f, 1f, Color.argb(140, 0, 0, 0))
+        }
+
+        var baselineY = boxTop + padY + fontSize * 0.96f
+        for (ln in visibleLines) {
+            val lw = ln.sumOf { it.width.toDouble() }.toFloat() + spaceW * (ln.size - 1).coerceAtLeast(0)
+            var x = (w - lw) * 0.5f
+            for (iw in ln) {
+                textPaint.color = when {
+                    useWordHighlight && iw.index == activeIdx -> activeColor
+                    useWordHighlight && iw.index < activeIdx -> spokenColor
+                    useWordHighlight -> upcomingColor
+                    else -> Color.WHITE
+                }
+                canvas.drawText(iw.text, x, baselineY, textPaint)
+                x += iw.width + spaceW
+            }
+            baselineY += lineH
+        }
+
+        textPaint.clearShadowLayer()
+        textPaint.typeface = oldTypeface
+        textPaint.color = oldShadow
 
         if (style == SubtitleStyle.KARAOKE) {
-            fillPaint.color = Color.rgb(255, 214, 10)
-            canvas.drawRect(rect.left + 12f, rect.bottom - 5f, rect.left + 12f + (rect.width() - 24f) * progress, rect.bottom - 1f, fillPaint)
+            val barPad = 14f
+            val barW = (boxW - barPad * 2f).coerceAtLeast(10f)
+            drawRR(canvas, boxLeft + barPad, boxTop + boxH - 6f, barW, 3.5f, 2f, Color.argb(65, 255, 255, 255))
+            drawRR(canvas, boxLeft + barPad, boxTop + boxH - 6f, barW * progress.coerceIn(0f, 1f), 3.5f, 2f, activeColor)
         }
     }
 }
