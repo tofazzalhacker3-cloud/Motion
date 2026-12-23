@@ -280,4 +280,77 @@ class MotionXEngineTest {
         }
         bmp.recycle()
     }
+
+    @Test
+    fun zeroFalsePositives_forWordBoundaries_animalsVehiclesAndActions() {
+        val tricky = "Mina is in the kitchen when she is scared about her busy business card and teacher's tears in the forest."
+        assertEquals("kitchen", MotionXCatalog.detectBackgroundIdOrNull(tricky))
+        assertTrue("No Chicken from 'when'/'kitchen'", StoryAndJsonEngine.detectAnimalsExtreme(tricky).isEmpty())
+        assertTrue("No Car/Bus from 'scared'/'business'", StoryAndJsonEngine.detectVehiclesExtreme(tricky).isEmpty())
+
+        val emoAction = StoryAndJsonEngine.detectActionExtreme(
+            "He sat at a great creative desk in the forest without beginning to drink.",
+            CharacterEmotion.NORMAL
+        )
+        assertNotEquals(CharacterAction.EAT, emoAction)
+        assertNotEquals(CharacterAction.SLEEP, emoAction)
+        assertNotEquals(CharacterAction.BEG, emoAction)
+    }
+
+    @Test
+    fun originVsDestinationBackground_prioritizesDestinationInBanglaAndEnglish() {
+        val bnMove = "রফি বাড়ি থেকে বেরিয়ে বাজারে গেল।"
+        assertEquals("market", MotionXCatalog.detectBackgroundIdOrNull(bnMove))
+
+        val enMove = "Mina left home and arrived at the hospital."
+        assertEquals("hospital", MotionXCatalog.detectBackgroundIdOrNull(enMove))
+
+        // Decomposed Bangla nukta (য + ়) + inflected "মায়ের"
+        val nuktaLine = "মায়ের বাড়ি থেকে নদির ঘাটে নৌকা ছাড়ল, যেয়ে পৌঁছাল স্কুলে।"
+        assertEquals("school", MotionXCatalog.detectBackgroundIdOrNull(nuktaLine))
+        val maRig = MotionXCatalog.findCharacterByNameOrId("মায়ের দোয়া")
+        assertEquals("mother", maRig.id)
+    }
+
+    @Test
+    fun stageSlotPersistence_keepsSpeakersFromSwappingSides_andPreservesOrder() {
+        val dialogue = """
+            1. [shop] Rafi: Please write every expense in the ledger.
+            2. Mina: Yes, I already saved five hundred taka today!
+            3. Rafi: Now let us check our plan.
+        """.trimIndent()
+
+        val project = StoryAndJsonEngine.convertRawTextToCartoonProject("Order & Slots", dialogue)
+        assertEquals(3, project.cartoonScenes.size)
+
+        // Exact chronological line order ("age piche na hoy")
+        assertEquals("Rafi", project.cartoonScenes[0].speaker)
+        assertEquals("Mina", project.cartoonScenes[1].speaker)
+        assertEquals("Rafi", project.cartoonScenes[2].speaker)
+
+        // Persistent shop background across turns
+        assertTrue(project.cartoonScenes.all { it.bgId == "shop" })
+
+        // Rafi stays on Left and Mina stays on Right across ALL 3 turns (no Left<->Right flipping!)
+        val s0RafiX = project.cartoonScenes[0].actors.first { it.id == "rafi" }.x
+        val s0MinaX = project.cartoonScenes[0].actors.first { it.id == "mina" }.x
+        val s1RafiX = project.cartoonScenes[1].actors.first { it.id == "rafi" }.x
+        val s1MinaX = project.cartoonScenes[1].actors.first { it.id == "mina" }.x
+        val s2RafiX = project.cartoonScenes[2].actors.first { it.id == "rafi" }.x
+        val s2MinaX = project.cartoonScenes[2].actors.first { it.id == "mina" }.x
+
+        assertEquals(s0RafiX, s1RafiX, 0.001f)
+        assertEquals(s0RafiX, s2RafiX, 0.001f)
+        assertEquals(s0MinaX, s1MinaX, 0.001f)
+        assertEquals(s0MinaX, s2MinaX, 0.001f)
+        assertTrue(s0RafiX < s0MinaX)
+
+        // Turn 1: Mina (Right) speaks so Mina faces Left toward Rafi (Left) while Rafi faces Right toward Mina
+        val s1Rafi = project.cartoonScenes[1].actors.first { it.id == "rafi" }
+        val s1Mina = project.cartoonScenes[1].actors.first { it.id == "mina" }
+        assertFalse(s1Rafi.facingLeft)
+        assertTrue(s1Mina.facingLeft)
+        assertEquals(CharacterAction.TALK, s1Mina.action)
+        assertEquals(CharacterAction.IDLE, s1Rafi.action)
+    }
 }

@@ -191,10 +191,21 @@ object StoryAndJsonEngine {
         )
     }
 
-    private fun extractSpeakerAndLine(raw: String): Pair<String, String> {
+    internal fun stripListPrefix(raw: String): String {
         var line = raw.trim()
+        // Strip leading bullet/numbering/scene tags such as "1. ", "2) ", "- ", "• ", "Scene 1: ", "দৃশ্য ১: "
+        line = line.replace(
+            Regex("^(?:(?:Scene|দৃশ্য)\\s*[০-৯0-9]+\\s*[:.\\-–—]\\s*|[০-৯0-9]{1,3}\\s*[.)।]\\s+|[-–—•*]\\s+)"),
+            ""
+        ).trim()
+        return line
+    }
+
+    private fun extractSpeakerAndLine(raw: String): Pair<String, String> {
+        var line = stripListPrefix(MotionXCatalog.normalizeMatchText(raw))
         // Strip leading bracket stage/place tags such as [courtyard] or [emotional, slower]
         line = line.replace(Regex("^\\[[^\\]]+]\\s*"), "").trim()
+        line = stripListPrefix(line)
         val colonIdx = line.indexOf(':')
         if (colonIdx in 1..28) {
             val prefix = line.substring(0, colonIdx).trim()
@@ -216,8 +227,9 @@ object StoryAndJsonEngine {
     }
 
     fun cleanSpokenLine(raw: String): String {
-        var out = raw.trim()
+        var out = stripListPrefix(MotionXCatalog.normalizeMatchText(raw))
         out = out.replace(Regex("^\\[[^\\]]+]\\s*"), "")
+        out = stripListPrefix(out)
         val colonIdx = out.indexOf(':')
         if (colonIdx in 1..28) {
             val prefix = out.substring(0, colonIdx).trim()
@@ -261,14 +273,23 @@ object StoryAndJsonEngine {
         return out.replace(Regex("\\s{2,}"), " ").trim()
     }
 
-    private fun splitSmartLines(rawText: String): List<String> {
+    internal fun splitSmartLines(rawText: String): List<String> {
         val out = mutableListOf<String>()
-        for (line in rawText.split('\n')) {
-            val trimmed = line.trim()
+        for (rawLine in rawText.split('\n')) {
+            val trimmed = rawLine.trim()
             if (trimmed.isBlank()) continue
-            if (trimmed.length > 105 && !trimmed.contains(':')) {
-                val sentences = trimmed.split(Regex("(?<=[.!?।])\\s+"))
-                    .map { it.trim() }
+            val hasColonSpeaker = Regex("^(\\[[^\\]]+]\\s*)?[^:\\n]{1,26}:\\s+\\S").containsMatchIn(trimmed)
+            val sentenceBreakCount = Regex("(?<![.])[.!?।](?=\\s+\\S)").findAll(trimmed).count()
+            if ((trimmed.length > 90 && !hasColonSpeaker) || (sentenceBreakCount >= 1 && trimmed.length > 105)) {
+                val protected = trimmed
+                    .replace("...", "<<<ELLIPSIS>>>")
+                    .replace(Regex("\\b(Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|vs|etc)\\.", RegexOption.IGNORE_CASE), "$1<<<DOT>>>")
+                val sentences = protected.split(Regex("(?<=[.!?।])\\s+"))
+                    .map {
+                        it.replace("<<<ELLIPSIS>>>", "...")
+                            .replace("<<<DOT>>>", ".")
+                            .trim()
+                    }
                     .filter { it.isNotBlank() }
                 out.addAll(sentences)
             } else {
@@ -408,13 +429,24 @@ object StoryAndJsonEngine {
         val parsedScenes = mutableListOf<CartoonScene>()
         var prevBg = ""
         var prevEmo: CharacterEmotion? = null
+        val stageSlots = mutableMapOf<String, Float>()
 
         for (i in 0 until scenesArray.length().coerceAtMost(200)) {
             val rawObj = scenesArray.optJSONObject(i)
             if (rawObj == null) {
                 val line = scenesArray.optString(i).trim()
                 if (line.isNotBlank()) {
-                    val sc = buildSceneFromLine(line, MotionXCatalog.characters[0].id, "courtyard", CameraMove.AUTO, prevEmo, prevBg, i, scenesArray.length())
+                    val sc = buildSceneFromLine(
+                        rawLine = line,
+                        leadCharacterId = MotionXCatalog.characters[0].id,
+                        defaultBgId = "courtyard",
+                        cameraMove = CameraMove.AUTO,
+                        prevEmotion = prevEmo,
+                        prevBgId = prevBg,
+                        sceneIndex = i,
+                        totalScenes = scenesArray.length(),
+                        stageSlots = stageSlots
+                    )
                     prevBg = sc.bgId
                     prevEmo = sc.emotion
                     parsedScenes.add(sc)
@@ -452,14 +484,29 @@ object StoryAndJsonEngine {
                     prevEmo = emo
 
                     val actorsForTurn = if (masterActors.isNotEmpty()) {
+                        val spX = masterActors.firstOrNull {
+                            it.name.equals(speakerName, true) || it.id.equals(charKey, true)
+                        }?.x ?: 0.5f
+                        val otherX = masterActors.firstOrNull {
+                            !(it.name.equals(speakerName, true) || it.id.equals(charKey, true))
+                        }?.x
                         masterActors.map { actor ->
-                            if (actor.name.equals(speakerName, true) || actor.id.equals(charKey, true)) {
-                                actor.copy(action = CharacterAction.TALK, emotion = emo)
-                            } else actor
-                        }
+                            stageSlots[actor.id] = actor.x
+                            val isSp = actor.name.equals(speakerName, true) || actor.id.equals(charKey, true)
+                            if (isSp) {
+                                actor.copy(
+                                    action = CharacterAction.TALK,
+                                    emotion = emo,
+                                    facingLeft = otherX?.let { actor.x > it } ?: actor.facingLeft
+                                )
+                            } else {
+                                actor.copy(facingLeft = actor.x > spX)
+                            }
+                        }.sortedBy { it.x }
                     } else {
                         val rig = MotionXCatalog.findCharacterByNameOrId(speakerName)
-                        listOf(ActorSpec(rig.id, if (isNarratorSpeaker(speakerName)) rig.name else speakerName, 0.5f, action = CharacterAction.TALK, emotion = emo))
+                        val x = stageSlots.getOrPut(rig.id) { 0.5f }
+                        listOf(ActorSpec(rig.id, if (isNarratorSpeaker(speakerName)) rig.name else speakerName, x, action = CharacterAction.TALK, emotion = emo, facingLeft = x > 0.55f))
                     }
                     val (autoShot, autoMove) = detectCameraExtreme(dText, emo, actorsForTurn.size, resolvedBg != prevBg)
                     prevBg = resolvedBg
@@ -582,9 +629,11 @@ object StoryAndJsonEngine {
                     MotionXCatalog.findCharacterByNameOrId(speaker)
                 }
                 val combined = (listOf(leadRig) + mentioned.filter { it.id != leadRig.id }).take(3)
-                combined.forEachIndexed { idx, rig ->
-                    val x = defaultActorX(idx, combined.size)
-                    val isLead = idx == 0
+                val positioned = assignStableActorSlots(combined, stageSlots)
+                val leadX = positioned.firstOrNull { it.first.id == leadRig.id }?.second ?: 0.5f
+                val partnerX = positioned.firstOrNull { it.first.id != leadRig.id }?.second
+                positioned.forEach { (rig, x) ->
+                    val isLead = rig.id == leadRig.id
                     val act = if (isLead && !isNarratorSpeaker(speaker)) {
                         val da = detectActionExtreme(text, emotion)
                         if (da in setOf(CharacterAction.IDLE, CharacterAction.THINK)) CharacterAction.TALK else da
@@ -593,6 +642,11 @@ object StoryAndJsonEngine {
                     } else {
                         CharacterAction.IDLE
                     }
+                    val facingLeft = when {
+                        isLead && partnerX != null -> x > partnerX
+                        !isLead -> x > leadX
+                        else -> x > 0.55f
+                    }
                     actors.add(
                         ActorSpec(
                             id = rig.id,
@@ -600,10 +654,14 @@ object StoryAndJsonEngine {
                             x = x,
                             action = act,
                             emotion = if (isLead) emotion else CharacterEmotion.NORMAL,
-                            facingLeft = x > 0.55f
+                            facingLeft = facingLeft
                         )
                     )
                 }
+                actors.sortBy { it.x }
+            } else {
+                // Keep stageSlots synced with explicit JSON actor coordinates for subsequent dialogue turns
+                actors.forEach { stageSlots[it.id] = it.x }
             }
 
             val camObj = rawObj.optJSONObject("camera")
@@ -776,14 +834,7 @@ object StoryAndJsonEngine {
         defaultBgId: String = "courtyard",
         cameraMove: CameraMove = CameraMove.AUTO
     ): List<CartoonScene> {
-        val rawLines = storyText
-            .split('\n')
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-
-        val lines = if (rawLines.size == 1 && rawLines[0].length > 85) {
-            rawLines[0].split(Regex("(?<=[.!?।])\\s+")).filter { it.isNotBlank() }
-        } else rawLines
+        val lines = splitSmartLines(storyText)
 
         val scenes = mutableListOf<CartoonScene>()
         if (title.isNotBlank()) {
@@ -803,9 +854,15 @@ object StoryAndJsonEngine {
             )
         }
 
+        // Pre-scan speakers in strict order so lookahead companion pairing stays lockstepped
+        val lineSpeakers = lines.map { line ->
+            if (line.startsWith("##")) "" else extractSpeakerAndLine(line).first
+        }
+
         var prevEmo: CharacterEmotion? = null
         var prevBg = defaultBgId
         var prevSpeaker = ""
+        val stageSlots = mutableMapOf<String, Float>()
         lines.forEachIndexed { idx, line ->
             if (line.startsWith("##")) {
                 val ch = line.removePrefix("##").trim()
@@ -821,7 +878,25 @@ object StoryAndJsonEngine {
                     )
                 )
             } else {
-                val sc = buildSceneFromLine(line, leadCharacterId, prevBg, cameraMove, prevEmo, prevBg, idx, lines.size, prevSpeaker)
+                val curSp = lineSpeakers[idx]
+                val nextSpeaker = ((idx + 1) until lines.size)
+                    .asSequence()
+                    .map { lineSpeakers[it] }
+                    .firstOrNull { it.isNotBlank() && !isNarratorSpeaker(it) && !it.equals(curSp, true) }
+                    .orEmpty()
+                val sc = buildSceneFromLine(
+                    rawLine = line,
+                    leadCharacterId = leadCharacterId,
+                    defaultBgId = prevBg,
+                    cameraMove = cameraMove,
+                    prevEmotion = prevEmo,
+                    prevBgId = prevBg,
+                    sceneIndex = idx,
+                    totalScenes = lines.size,
+                    prevSpeaker = prevSpeaker,
+                    nextSpeaker = nextSpeaker,
+                    stageSlots = stageSlots
+                )
                 prevEmo = sc.emotion
                 prevBg = sc.bgId
                 if (!isNarratorSpeaker(sc.speaker)) prevSpeaker = sc.speaker
@@ -856,6 +931,46 @@ object StoryAndJsonEngine {
         )
     }
 
+    internal fun assignStableActorSlots(
+        castRigs: List<CharacterRig>,
+        stageSlots: MutableMap<String, Float>
+    ): List<Pair<CharacterRig, Float>> {
+        if (castRigs.isEmpty()) return emptyList()
+        if (castRigs.size == 1) {
+            val solo = castRigs[0]
+            val x = stageSlots[solo.id] ?: 0.5f
+            stageSlots[solo.id] = x
+            return listOf(solo to x)
+        }
+        // If all characters are completely new (fresh cast in a new setting), start clean slots
+        if (stageSlots.isNotEmpty() && castRigs.none { it.id in stageSlots }) {
+            stageSlots.clear()
+        }
+        val preferred = if (castRigs.size == 2) listOf(0.34f, 0.68f) else listOf(0.22f, 0.50f, 0.78f, 0.88f)
+        // Rebalance if only 1 actor was previously centered at 0.50f and a partner now joins
+        if (stageSlots.size == 1) {
+            val existingEntry = stageSlots.entries.first()
+            if (kotlin.math.abs(existingEntry.value - 0.50f) < 0.04f && castRigs.any { it.id == existingEntry.key }) {
+                stageSlots[existingEntry.key] = 0.34f
+            }
+        }
+        val usedByCurrent = castRigs.mapNotNull { stageSlots[it.id] }.toMutableList()
+        val result = castRigs.map { rig ->
+            val existing = stageSlots[rig.id]
+            val assigned = if (existing != null) {
+                existing
+            } else {
+                val free = preferred.firstOrNull { cand -> usedByCurrent.none { kotlin.math.abs(it - cand) < 0.10f } }
+                    ?: preferred[usedByCurrent.size.coerceAtMost(preferred.lastIndex)]
+                usedByCurrent.add(free)
+                stageSlots[rig.id] = free
+                free
+            }
+            rig to assigned
+        }
+        return result
+    }
+
     private fun buildSceneFromLine(
         rawLine: String,
         leadCharacterId: String,
@@ -865,9 +980,11 @@ object StoryAndJsonEngine {
         prevBgId: String = "",
         sceneIndex: Int = 0,
         totalScenes: Int = 1,
-        prevSpeaker: String = ""
+        prevSpeaker: String = "",
+        nextSpeaker: String = "",
+        stageSlots: MutableMap<String, Float> = mutableMapOf()
     ): CartoonScene {
-        var line = rawLine.trim()
+        var line = stripListPrefix(MotionXCatalog.normalizeMatchText(rawLine))
         var explicitPlace = ""
         val placeMatch = Regex("^\\[([^\\]]+)]\\s*(.*)$").find(line)
         if (placeMatch != null) {
@@ -902,18 +1019,26 @@ object StoryAndJsonEngine {
             }
         }
         if (!isNarratorSpeaker(speaker) && castRigs.size < 2) {
-            val companion = if (prevSpeaker.isNotBlank() && !prevSpeaker.equals(speaker, true)) {
-                MotionXCatalog.findCharacterByNameOrId(prevSpeaker)
+            val partnerName = when {
+                prevSpeaker.isNotBlank() && !prevSpeaker.equals(speaker, true) -> prevSpeaker
+                nextSpeaker.isNotBlank() && !nextSpeaker.equals(speaker, true) -> nextSpeaker
+                else -> ""
+            }
+            val companion = if (partnerName.isNotBlank()) {
+                MotionXCatalog.findCharacterByNameOrId(partnerName)
             } else {
                 MotionXCatalog.characters.firstOrNull { it.id != leadRig.id } ?: MotionXCatalog.characters[1]
             }
             if (castRigs.none { it.id == companion.id }) castRigs.add(companion)
         }
 
+        val positioned = assignStableActorSlots(castRigs, stageSlots)
+        val leadX = positioned.firstOrNull { it.first.id == leadRig.id }?.second ?: 0.5f
+        val partnerX = positioned.firstOrNull { it.first.id != leadRig.id }?.second
+
         val danceStyle = detectDanceStyle(dialogue)
-        val actors = castRigs.mapIndexed { idx, rig ->
-            val x = defaultActorX(idx, castRigs.size)
-            val isLead = idx == 0
+        val actors = positioned.map { (rig, x) ->
+            val isLead = rig.id == leadRig.id
             val act = when {
                 action == CharacterAction.DANCE || action == CharacterAction.FIGHT || action == CharacterAction.CLAP || action == CharacterAction.RUN -> action
                 isLead && !isNarratorSpeaker(speaker) -> {
@@ -922,16 +1047,21 @@ object StoryAndJsonEngine {
                 isLead -> action
                 else -> CharacterAction.IDLE
             }
+            val facingLeft = when {
+                isLead && partnerX != null -> x > partnerX
+                !isLead -> x > leadX
+                else -> x > 0.55f
+            }
             ActorSpec(
                 id = rig.id,
                 name = if (isLead && !isNarratorSpeaker(speaker)) speaker else rig.name,
                 x = x,
                 action = act,
                 emotion = if (isLead) emotion else CharacterEmotion.NORMAL,
-                facingLeft = x > 0.55f,
+                facingLeft = facingLeft,
                 danceStyle = danceStyle
             )
-        }
+        }.sortedBy { it.x }
 
         val (autoShot, autoMove) = detectCameraExtreme(dialogue, emotion, actors.size, bgId != prevBgId)
         val resolvedMove = if (cameraMove == CameraMove.AUTO) autoMove else cameraMove
@@ -1514,16 +1644,56 @@ object StoryAndJsonEngine {
     fun estimateDurationExtreme(text: String, emotion: CharacterEmotion): Float {
         val words = text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
         val isBangla = containsBanglaScript(text)
-        // Bangla words tend to carry more syllables per whitespace-delimited word
-        val wordsPerSec = if (isBangla) 1.65f else 2.0f
-        val base = (words / wordsPerSec).coerceIn(3.2f, 11.5f)
-        val pauseDots = Regex("\\.{3}|[।?!,]").findAll(text).count() * 0.22f
+        // Bangla words tend to carry more syllables; calibrate cleanly for slower emotional TTS
+        val wordsPerSec = if (isBangla) 1.55f else 1.88f
+        val base = (words / wordsPerSec).coerceIn(3.2f, 11.8f)
+        val pauseDots = Regex("\\.{3}|[।?!,]").findAll(text).count() * 0.24f
         val slowExtra = when (emotion) {
-            CharacterEmotion.EMOTIONAL, CharacterEmotion.SAD -> 0.9f
-            CharacterEmotion.FEAR, CharacterEmotion.WORRIED -> 0.65f
+            CharacterEmotion.EMOTIONAL, CharacterEmotion.SAD -> 0.95f
+            CharacterEmotion.FEAR, CharacterEmotion.WORRIED -> 0.7f
             else -> 0f
         }
-        return (base + pauseDots + slowExtra).coerceIn(3.2f, 13.5f)
+        return (base + pauseDots + slowExtra).coerceIn(3.2f, 14.0f)
+    }
+
+    private fun hasWholeWord(lower: String, word: String): Boolean {
+        val escaped = Regex.escape(word.lowercase())
+        val pattern = if (' ' in word) {
+            Regex("(?<![a-z0-9])$escaped(?:s|'s)?(?![a-z0-9])")
+        } else {
+            Regex("(?<![a-z0-9])$escaped(?:s|es|ed|ing|'s)?(?![a-z0-9])")
+        }
+        return pattern.containsMatchIn(lower)
+    }
+
+    private fun hasAnyWord(lower: String, vararg words: String): Boolean =
+        words.any { hasWholeWord(lower, it) }
+
+    private fun hasBanglaCue(normRaw: String, vararg cues: String): Boolean {
+        for (cue in cues) {
+            val c = MotionXCatalog.normalizeMatchText(cue)
+            if (c.isEmpty()) continue
+            var pos = 0
+            while (pos < normRaw.length) {
+                val idx = normRaw.indexOf(c, pos)
+                if (idx < 0) break
+                val startOk = idx == 0 || normRaw[idx - 1].isWhitespace() || normRaw[idx - 1] in ",.:;!?|()[]{}\"'`—–-/<>\\।"
+                if (startOk) {
+                    if (c.length <= 3) {
+                        val end = idx + c.length
+                        val endOk = end >= normRaw.length ||
+                            normRaw[end].isWhitespace() ||
+                            normRaw[end] in ",.:;!?|()[]{}\"'`—–-/<>\\।" ||
+                            normRaw[end] in setOf('ে', 'র', 'য়', 'ত', 'া', 'ি', 'ু', 'স', 'ক', 'ছ', 'ল', 'ব')
+                        if (endOk) return true
+                    } else {
+                        return true
+                    }
+                }
+                pos = idx + 1
+            }
+        }
+        return false
     }
 
     fun detectEmotionFromText(text: String): String = detectEmotionExtreme(text).id
@@ -1535,7 +1705,7 @@ object StoryAndJsonEngine {
         sceneIndex: Int = 0,
         totalScenes: Int = 1
     ): CharacterEmotion {
-        val raw = text.trim()
+        val raw = MotionXCatalog.normalizeMatchText(text)
         if (raw.isBlank()) return CharacterEmotion.NORMAL
         val s = raw.lowercase()
 
@@ -1544,63 +1714,87 @@ object StoryAndJsonEngine {
             scores[emo] = (scores[emo] ?: 0f) + pts
         }
 
-        // Bangla + English + Banglish Emotional triggers
-        val emotionalKeys = listOf(
-            "অশ্রু", "চোখের জল", "মনে পড়ে", "মনে পড়ে", "স্মৃতি", "দোয়া", "দোয়া", "প্রার্থনা",
-            "ক্ষমা", "মাফ", "হৃদয়", "হৃদয়", "মমতা", "স্নেহ", "আশীর্বাদ", "ত্যাগ", "ভালোবাসি",
-            "ভালোবাসা", "মায়ের", "মায়ের", "আগলে", "বুকটা", "মনটা",
-            "tears", "sacrifice", "prayer", "prayers", "miss you", "forgive", "forever",
-            "heartbroken", "touched", "memor", "cherish", "ashru", "doa", "bhalobasha"
+        // Bangla + English + Banglish Emotional triggers (boundary-safe for English)
+        val bnEmotional = listOf(
+            "অশ্রু", "চোখের জল", "মনে পড়ে", "স্মৃতি", "দোয়া", "প্রার্থনা",
+            "ক্ষমা", "মাফ", "হৃদয়", "মমতা", "স্নেহ", "আশীর্বাদ", "ত্যাগ", "ভালোবাসি",
+            "ভালোবাসা", "মায়ের", "আগলে", "বুকটা", "মনটা"
         )
-        val sadKeys = listOf(
-            "কান্না", "কাঁদে", "কাঁদছে", "কাঁদতে", "দুঃখ", "বেদনা", "ব্যথা", "কষ্ট", "হারিয়ে", "হারিয়ে",
+        val enEmotional = listOf(
+            "tears", "tearful", "sacrifice", "prayer", "prayers", "miss you", "forgive", "forever",
+            "heartbroken", "touched", "memory", "memories", "cherish", "ashru", "doa", "bhalobasha"
+        )
+        val bnSad = listOf(
+            "কান্না", "কাঁদে", "কাঁদছে", "কাঁদতে", "দুঃখ", "বেদনা", "ব্যথা", "কষ্ট", "হারিয়ে",
             "একা", "নিঃসঙ্গ", "ভাঙা", "ভেঙে", "মারা", "মৃত্যু", "হতাশ", "অভাব", "ক্ষুধা",
-            "গরিব", "নীরব", "দীর্ঘশ্বাস", "অসহায়", "অসহায়", "ছেড়ে", "ছেড়ে", "বিদায়", "বিদায়",
-            "cry", "cried", "weep", "sob", "sad", "lost", "broken", "alone", "pain", "grief",
-            "sorrow", "sorry", "starv", "kanna", "dukkho", "kosto"
+            "গরিব", "নীরব", "দীর্ঘশ্বাস", "অসহায়", "ছেড়ে", "বিদায়"
         )
-        val fearKeys = listOf(
-            "ভয়", "ভয়", "আতঙ্ক", "ভূত", "ছায়া", "ছায়া", "অন্ধকার", "মধ্যরাত", "গভীর রাত",
-            "ফিসফিস", "কাঁপছে", "ভীষণ", "বিপদ", "পালাও", "শিউরে", "গোপন শব্দ", "কঙ্কাল",
+        val enSad = listOf(
+            "cry", "cried", "weep", "wept", "sob", "sad", "lost", "broken", "alone", "pain", "grief",
+            "sorrow", "sorry", "starve", "starving", "kanna", "dukkho", "kosto"
+        )
+        val bnFear = listOf(
+            "ভয়", "আতঙ্ক", "ভূত", "ছায়া", "অন্ধকার", "মধ্যরাত", "গভীর রাত",
+            "ফিসফিস", "কাঁপছে", "ভীষণ", "বিপদ", "পালাও", "শিউরে", "গোপন শব্দ", "কঙ্কাল"
+        )
+        val enFear = listOf(
             "scare", "scared", "ghost", "shadow", "midnight", "afraid", "terrified", "whisper",
             "tremble", "darkness", "horror", "bhoy", "voy", "andhokar", "bhut"
         )
-        val angryKeys = listOf(
-            "রাগ", "ক্ষোভ", "চিৎকার", "ধমক", "থামো", "অন্যায়", "অন্যায়", "মিথ্যা", "প্রতারণা",
-            "শাস্তি", "লজ্জা", "সহ্য", "বেরিয়ে", "বেরিয়ে", "চুপ করো", "খবরদার",
-            "angry", "shout", "stop!", "furious", "liar", "betray", "cheat", "shame", "enough!", "raag"
+        val bnAngry = listOf(
+            "রাগ", "ক্ষোভ", "চিৎকার", "ধমক", "থামো", "অন্যায়", "মিথ্যা", "প্রতারণা",
+            "শাস্তি", "লজ্জা", "সহ্য", "বেরিয়ে", "চুপ করো", "খবরদার"
         )
-        val worriedKeys = listOf(
+        val enAngry = listOf(
+            "angry", "shout", "furious", "liar", "betray", "cheat", "shame", "enough", "raag"
+        )
+        val bnWorried = listOf(
             "চিন্তা", "উদ্বেগ", "দুশ্চিন্তা", "কী হবে", "কি হবে", "সমস্যা", "বিপদে", "দেনা", "ঋণ",
-            "পারবো না", "পারব না", "দেরি", "অস্থির", "ভাবনা", "সন্দেহ", "ক্লান্ত", "অসুস্থ",
+            "পারবো না", "পারব না", "দেরি", "অস্থির", "ভাবনা", "সন্দেহ", "ক্লান্ত", "অসুস্থ"
+        )
+        val enWorried = listOf(
             "worry", "worried", "anxious", "nervous", "debt", "problem", "exhausted", "mistake",
             "struggle", "chinta", "tension"
         )
-        val surpriseKeys = listOf(
-            "আরে", "ওহ", "সত্যি", "অবাক", "বিস্ময়", "বিস্ময়", "একি", "কী বলছ", "কি বলছ",
-            "হঠাৎ", "চমকে", "অবিশ্বাস্য", "দেখো!", "জানো",
-            "surprise", "shocked", "incredible", "wait—", "what?!", "oh really", "whoa", "obak"
+        val bnSurprise = listOf(
+            "আরে", "ওহ", "সত্যি", "অবাক", "বিস্ময়", "একি", "কী বলছ", "কি বলছ",
+            "হঠাৎ", "চমকে", "অবিশ্বাস্য", "দেখো", "জানো"
         )
-        val excitedKeys = listOf(
-            "দারুণ", "অসাধারণ", "জয়", "জয়", "সাফল্য", "সফল", "শাবাশ", "অবশেষে", "পেরেছি",
-            "স্বপ্ন পূরণ", "চমৎকার", "এগিয়ে", "এগিয়ে", "উঠেছে!",
+        val enSurprise = listOf(
+            "surprise", "shocked", "incredible", "oh really", "whoa", "obak"
+        )
+        val bnExcited = listOf(
+            "দারুণ", "অসাধারণ", "জয়", "সাফল্য", "সফল", "শাবাশ", "অবশেষে", "পেরেছি",
+            "স্বপ্ন পূরণ", "চমৎকার", "এগিয়ে", "উঠেছে"
+        )
+        val enExcited = listOf(
             "excited", "succeeded", "victory", "amazing", "awesome", "thrilled", "breakthrough", "sofol", "darun"
         )
-        val happyKeys = listOf(
+        val bnHappy = listOf(
             "হাসি", "হাসছে", "হাসতে", "খুশি", "আনন্দ", "ভালো", "সুন্দর", "মিষ্টি", "ধন্যবাদ",
-            "কৃতজ্ঞ", "শান্তি", "স্বস্তি", "মজা", "হা হা", "হাহা", "হাসিখুশি",
+            "কৃতজ্ঞ", "শান্তি", "স্বস্তি", "মজা", "হা হা", "হাহা", "হাসিখুশি"
+        )
+        val enHappy = listOf(
             "laugh", "smile", "happy", "great", "success", "ha ha", "haha", "peace", "grateful",
             "thank", "bright", "khushi", "anondo", "hashi", "dhonnobad"
         )
 
-        emotionalKeys.forEach { if (it in raw || it in s) add(CharacterEmotion.EMOTIONAL, 2.2f) }
-        sadKeys.forEach { if (it in raw || it in s) add(CharacterEmotion.SAD, 2.0f) }
-        fearKeys.forEach { if (it in raw || it in s) add(CharacterEmotion.FEAR, 2.2f) }
-        angryKeys.forEach { if (it in raw || it in s) add(CharacterEmotion.ANGRY, 2.2f) }
-        worriedKeys.forEach { if (it in raw || it in s) add(CharacterEmotion.WORRIED, 1.8f) }
-        surpriseKeys.forEach { if (it in raw || it in s) add(CharacterEmotion.SURPRISE, 2.0f) }
-        excitedKeys.forEach { if (it in raw || it in s) add(CharacterEmotion.EXCITED, 2.0f) }
-        happyKeys.forEach { if (it in raw || it in s) add(CharacterEmotion.HAPPY, 1.7f) }
+        bnEmotional.forEach { if (it in raw) add(CharacterEmotion.EMOTIONAL, 2.2f) }
+        enEmotional.forEach { if (hasWholeWord(s, it)) add(CharacterEmotion.EMOTIONAL, 2.2f) }
+        bnSad.forEach { if (it in raw) add(CharacterEmotion.SAD, 2.0f) }
+        enSad.forEach { if (hasWholeWord(s, it)) add(CharacterEmotion.SAD, 2.0f) }
+        bnFear.forEach { if (it in raw) add(CharacterEmotion.FEAR, 2.2f) }
+        enFear.forEach { if (hasWholeWord(s, it)) add(CharacterEmotion.FEAR, 2.2f) }
+        bnAngry.forEach { if (it in raw) add(CharacterEmotion.ANGRY, 2.2f) }
+        enAngry.forEach { if (hasWholeWord(s, it)) add(CharacterEmotion.ANGRY, 2.2f) }
+        bnWorried.forEach { if (it in raw) add(CharacterEmotion.WORRIED, 1.8f) }
+        enWorried.forEach { if (hasWholeWord(s, it)) add(CharacterEmotion.WORRIED, 1.8f) }
+        bnSurprise.forEach { if (it in raw) add(CharacterEmotion.SURPRISE, 2.0f) }
+        enSurprise.forEach { if (hasWholeWord(s, it)) add(CharacterEmotion.SURPRISE, 2.0f) }
+        bnExcited.forEach { if (it in raw) add(CharacterEmotion.EXCITED, 2.0f) }
+        enExcited.forEach { if (hasWholeWord(s, it)) add(CharacterEmotion.EXCITED, 2.0f) }
+        bnHappy.forEach { if (it in raw) add(CharacterEmotion.HAPPY, 1.7f) }
+        enHappy.forEach { if (hasWholeWord(s, it)) add(CharacterEmotion.HAPPY, 1.7f) }
 
         // Prosody & punctuation cues
         if ("..." in raw || "…" in raw) {
@@ -1609,16 +1803,17 @@ object StoryAndJsonEngine {
         }
         if ("?!" in raw || "!?" in raw) {
             add(CharacterEmotion.SURPRISE, 1.5f)
-        } else if ('!' in raw && ("look" in s || "দেখো" in raw || "আরে" in raw || "wait" in s)) {
+        } else if ('!' in raw && (hasAnyWord(s, "look", "wait", "what") || "দেখো" in raw || "আরে" in raw)) {
             add(CharacterEmotion.SURPRISE, 1.4f)
         } else if (raw.count { it == '!' } >= 2) {
             add(CharacterEmotion.EXCITED, 1.1f)
         }
 
         // Speaker relationship signal
-        val spLower = speaker.lowercase()
-        if (("মা" in speaker || "আম্মু" in speaker || "mom" in spLower || "mother" in spLower) &&
-            ("খোকা" in raw || "সাবধানে" in raw || "দোয়া" in raw || "খেয়েছ" in raw || "খেয়েছ" in raw || "son" in s || "warm" in s)
+        val normSp = MotionXCatalog.normalizeMatchText(speaker)
+        val spLower = normSp.lowercase()
+        if (("মা" == normSp || "আম্মু" in normSp || hasAnyWord(spLower, "mom", "mother")) &&
+            ("খোকা" in raw || "সাবধানে" in raw || "দোয়া" in raw || "খেয়েছ" in raw || hasAnyWord(s, "son", "warm"))
         ) {
             add(CharacterEmotion.EMOTIONAL, 1.5f)
         }
@@ -1640,41 +1835,41 @@ object StoryAndJsonEngine {
         detectActionExtreme(text, detectEmotionExtreme(text))
 
     fun detectActionExtreme(text: String, emotion: CharacterEmotion): CharacterAction {
-        val raw = text.trim()
+        val raw = MotionXCatalog.normalizeMatchText(text)
         val s = raw.lowercase()
         return when {
-            "dance" in s || "naach" in s || "disco" in s || "নাচ" in raw || "নাচে" in raw || "ড্যান্স" in raw -> CharacterAction.DANCE
-            "fight" in s || "punch" in s || "kick" in s || "slap" in s || "লড়াই" in raw || "লড়াই" in raw || "মারামারি" in raw || "ঘুষি" in raw -> CharacterAction.FIGHT
-            "clap" in s || "applaud" in s || "তালি" in raw || "হাততালি" in raw || "শাবাশ" in raw -> CharacterAction.CLAP
-            "shock" in s || "gasp" in s || "চমকে" in raw || "আঁতকে" in raw || "সর্বনাশ" in raw -> CharacterAction.SHOCK
-            "count" in s || "cash" in s || " গুন" in raw || "টাকা গুন" in raw || "গুনছে" in raw -> CharacterAction.COUNT
+            hasAnyWord(s, "dance", "dancing", "naach", "disco") || hasBanglaCue(raw, "নাচ", "নাচে", "নাচছে", "ড্যান্স") -> CharacterAction.DANCE
+            hasAnyWord(s, "fight", "fought", "punch", "kick", "slap") || hasBanglaCue(raw, "লড়াই", "মারামারি", "ঘুষি") -> CharacterAction.FIGHT
+            hasAnyWord(s, "clap", "clapped", "clapping", "applaud") || hasBanglaCue(raw, "তালি", "হাততালি", "শাবাশ") -> CharacterAction.CLAP
+            hasAnyWord(s, "shock", "shocked", "gasp") || hasBanglaCue(raw, "চমকে", "আঁতকে", "সর্বনাশ") -> CharacterAction.SHOCK
+            hasAnyWord(s, "count", "cash") || hasBanglaCue(raw, "টাকা গুন", "গুনছে", "গুন") -> CharacterAction.COUNT
             "hands on hips" in s || "কোমরে হাত" in raw -> CharacterAction.HIPS
-            "arms crossed" in s || "fold" in s || "হাত বেঁধে" in raw || "বুক বেঁধে" in raw -> CharacterAction.CROSSED
-            "kneel" in s || "হাঁটু গেড়ে" in raw || "হাঁটু" in raw -> CharacterAction.KNEEL
-            "climb" in s || "ladder" in s || "বেয়ে উঠ" in raw || "গাছে উঠ" in raw -> CharacterAction.CLIMB
-            "bless" in s || "মাথায় হাত" in raw || "দোয়া করে" in raw || "আশীর্বাদ" in raw -> CharacterAction.BLESS
-            "hug" in s || "embrace" in s || "জড়িয়ে" in raw || "কোলাকুলি" in raw -> CharacterAction.HUG
-            "handshake" in s || "shake hand" in s || "করমর্দন" in raw || "হ্যান্ডশেক" in raw -> CharacterAction.HANDSHAKE
-            "jump" in s || "leap" in s || "লাফ" in raw || "লাফা" in raw -> CharacterAction.JUMP
-            "give" in s || "gift" in s || "offer" in s || "উপহার" in raw || "দাও" in raw || "দিলেন" in raw -> CharacterAction.GIVE
-            "crouch" in s || "squat" in s || "লুকিয়ে" in raw || "উবু" in raw -> CharacterAction.CROUCH
-            "drink" in s || "sip" in s || "water" in s || "tea" in s || "চা খা" in raw || "পানি খা" in raw || "পান কর" in raw -> CharacterAction.DRINK
-            "walk" in s || "stroll" in s || "হাঁট" in raw || "হেঁটে" in raw || "চলে" in raw -> CharacterAction.WALK
-            "run" in s || "rush" in s || "chase" in s || "দৌড়" in raw || "দৌড়" in raw || "ছুটে" in raw -> CharacterAction.RUN
-            "cry" in s || "weep" in s || "sob" in s || "কাঁদ" in raw || "কান্না" in raw || "অশ্রু" in raw -> CharacterAction.CRY
-            "laugh" in s || "smile" in s || "হাস" in raw -> CharacterAction.LAUGH
-            "sit" in s || "chair" in s || "bench" in s || "বস" in raw || "বসে" in raw || "বেঞ্চ" in raw -> CharacterAction.SIT
-            "phone" in s || "call" in s || "message" in s || "whatsapp" in s || "ফোন" in raw || "কল" in raw || "মেসেজ" in raw -> CharacterAction.PHONE
-            "write" in s || "ledger" in s || "book" in s || "study" in s || "লিখ" in raw || "খাতা" in raw || "বই" in raw || "পড়" in raw || "পড়" in raw -> CharacterAction.WRITE
-            "carry" in s || "bring" in s || "coat" in s || "bag" in s || "বয়ে" in raw || "নিয়ে" in raw || "নিয়ে" in raw || "ব্যাগ" in raw || "লণ্ঠন" in raw -> CharacterAction.CARRY
-            "pray" in s || "prayer" in s || "দোয়া" in raw || "দোয়া" in raw || "প্রার্থনা" in raw || "মোনাজাত" in raw -> CharacterAction.PRAY
-            "beg" in s || "plead" in s || "অনুরোধ" in raw || "মিনতি" in raw || "ক্ষমা" in raw -> CharacterAction.BEG
-            "eat" in s || "food" in s || "খাবার" in raw || "খাওয়া" in raw || "খাওয়া" in raw || "ভাত" in raw -> CharacterAction.EAT
-            "sleep" in s || "rest" in s || "ঘুম" in raw || "বিশ্রাম" in raw -> CharacterAction.SLEEP
-            "point" in s || "look!" in s || "দেখো" in raw || "ইশারা" in raw -> CharacterAction.POINT
-            "wave" in s || "বিদায়" in raw || "বিদায়" in raw || "সালাম" in raw -> CharacterAction.WAVE
-            "think" in s || "wonder" in s || "ভাব" in raw || "চিন্তা" in raw -> CharacterAction.THINK
-            "work" in s || "fix" in s || "build" in s || "কাজ" in raw || "পরিশ্রম" in raw -> CharacterAction.WORK
+            "arms crossed" in s || "fold" in s && "arms" in s || "হাত বেঁধে" in raw || "বুক বেঁধে" in raw -> CharacterAction.CROSSED
+            hasAnyWord(s, "kneel", "knelt") || hasBanglaCue(raw, "হাঁটু গেড়ে", "হাঁটু") -> CharacterAction.KNEEL
+            hasAnyWord(s, "climb", "ladder") || hasBanglaCue(raw, "বেয়ে উঠ", "গাছে উঠ") -> CharacterAction.CLIMB
+            hasAnyWord(s, "bless") || hasBanglaCue(raw, "মাথায় হাত", "দোয়া করে", "আশীর্বাদ") -> CharacterAction.BLESS
+            hasAnyWord(s, "hug", "hugged", "hugging", "embrace") || hasBanglaCue(raw, "জড়িয়ে", "কোলাকুলি") -> CharacterAction.HUG
+            hasAnyWord(s, "handshake", "shake hand") || hasBanglaCue(raw, "করমর্দন", "হ্যান্ডশেক") -> CharacterAction.HANDSHAKE
+            hasAnyWord(s, "jump", "leap", "leapt") || hasBanglaCue(raw, "লাফ", "লাফা") -> CharacterAction.JUMP
+            hasAnyWord(s, "give", "gave", "given", "giving", "gift", "offer") || hasBanglaCue(raw, "উপহার", "দাও", "দিলেন") -> CharacterAction.GIVE
+            hasAnyWord(s, "crouch", "squat") || hasBanglaCue(raw, "লুকিয়ে", "উবু") -> CharacterAction.CROUCH
+            hasAnyWord(s, "drink", "drank", "drunk", "sip", "water", "tea", "coffee") || hasBanglaCue(raw, "চা খা", "পানি খা", "পান কর") -> CharacterAction.DRINK
+            hasAnyWord(s, "walk", "stroll") || hasBanglaCue(raw, "হাঁট", "হেঁটে", "চলে") -> CharacterAction.WALK
+            hasAnyWord(s, "run", "ran", "running", "rush", "chase") || hasBanglaCue(raw, "দৌড়", "ছুটে") -> CharacterAction.RUN
+            hasAnyWord(s, "cry", "cried", "crying", "weep", "wept", "sob") || hasBanglaCue(raw, "কাঁদ", "কান্না", "অশ্রু") -> CharacterAction.CRY
+            hasAnyWord(s, "laugh", "smile", "smiling", "smiled") || hasBanglaCue(raw, "হাস") -> CharacterAction.LAUGH
+            hasAnyWord(s, "sit", "sat", "sitting", "chair", "bench") || hasBanglaCue(raw, "বস", "বসে", "বেঞ্চ") -> CharacterAction.SIT
+            hasAnyWord(s, "phone", "call", "message", "whatsapp") || hasBanglaCue(raw, "ফোন", "কল", "মেসেজ") -> CharacterAction.PHONE
+            hasAnyWord(s, "write", "wrote", "written", "writing", "ledger", "book", "study") || hasBanglaCue(raw, "লিখ", "খাতা", "বই", "পড়") -> CharacterAction.WRITE
+            hasAnyWord(s, "carry", "carried", "bring", "brought", "coat", "bag") || hasBanglaCue(raw, "বয়ে", "নিয়ে", "ব্যাগ", "লণ্ঠন") -> CharacterAction.CARRY
+            hasAnyWord(s, "pray", "prayer") || hasBanglaCue(raw, "দোয়া", "প্রার্থনা", "মোনাজাত") -> CharacterAction.PRAY
+            hasAnyWord(s, "beg", "begged", "begging", "plead") || hasBanglaCue(raw, "অনুরোধ", "মিনতি", "ক্ষমা") -> CharacterAction.BEG
+            hasAnyWord(s, "eat", "ate", "eaten", "eating", "food", "meal", "rice") || hasBanglaCue(raw, "খাবার", "খাওয়া", "ভাত") -> CharacterAction.EAT
+            hasAnyWord(s, "sleep", "slept", "sleeping", "rest", "nap") || hasBanglaCue(raw, "ঘুম", "বিশ্রাম") -> CharacterAction.SLEEP
+            hasAnyWord(s, "point", "look at") || hasBanglaCue(raw, "দেখো", "ইশারা") -> CharacterAction.POINT
+            hasAnyWord(s, "wave", "waved", "waving", "goodbye") || hasBanglaCue(raw, "বিদায়", "সালাম") -> CharacterAction.WAVE
+            hasAnyWord(s, "think", "thought", "wonder") || hasBanglaCue(raw, "ভাব", "চিন্তা") -> CharacterAction.THINK
+            hasAnyWord(s, "work", "fix", "build") || hasBanglaCue(raw, "কাজ", "পরিশ্রম") -> CharacterAction.WORK
             emotion == CharacterEmotion.SAD -> CharacterAction.CRY
             emotion == CharacterEmotion.HAPPY -> CharacterAction.LAUGH
             else -> CharacterAction.IDLE
@@ -1682,27 +1877,27 @@ object StoryAndJsonEngine {
     }
 
     fun detectDanceStyle(text: String): DanceStyle? {
-        val raw = text.trim()
+        val raw = MotionXCatalog.normalizeMatchText(text)
         val s = raw.lowercase()
         return when {
-            "hiphop" in s || "hip-hop" in s || "হিপহপ" in raw -> DanceStyle.HIPHOP
-            "classical" in s || "mudra" in s || "শাস্ত্রীয়" in raw || "কথক" in raw -> DanceStyle.CLASSICAL
-            "folk" in s || "baul" in s || "লোকনাচ" in raw || "বাউল" in raw -> DanceStyle.FOLK
-            "salsa" in s || "সালসা" in raw -> DanceStyle.SALSA
-            "break" in s || "bboy" in s || "ব্রেক" in raw -> DanceStyle.BREAK
-            "robot" in s || "রোবট" in raw -> DanceStyle.ROBOT
-            "belly" in s || "বেলি" in raw -> DanceStyle.BELLY
+            hasAnyWord(s, "hiphop", "hip-hop") || "হিপহপ" in raw -> DanceStyle.HIPHOP
+            hasAnyWord(s, "classical", "mudra") || "শাস্ত্রীয়" in raw || "কথক" in raw -> DanceStyle.CLASSICAL
+            hasAnyWord(s, "folk", "baul") || "লোকনাচ" in raw || "বাউল" in raw -> DanceStyle.FOLK
+            hasAnyWord(s, "salsa") || "সালসা" in raw -> DanceStyle.SALSA
+            hasAnyWord(s, "break", "bboy") || "ব্রেক" in raw -> DanceStyle.BREAK
+            hasAnyWord(s, "robot") || "রোবট" in raw -> DanceStyle.ROBOT
+            hasAnyWord(s, "belly") || "বেলি" in raw -> DanceStyle.BELLY
             else -> null
         }
     }
 
     fun autoDetectMotionGraphic(text: String, speaker: String): MotionGraphicCard? {
-        val raw = text.trim()
+        val raw = MotionXCatalog.normalizeMatchText(text)
         val s = raw.lowercase()
         val moneyMatch = Regex("(৳\\s?[\\d,]+|\\$\\s?[\\d,]+|\\d[\\d,]*\\s?(?:টাকা|taka|tk|rupees|dollars|%))", RegexOption.IGNORE_CASE).find(raw)
         val badge = moneyMatch?.value?.trim().orEmpty()
         return when {
-            "whatsapp" in s || "মেসেজ" in raw || "message" in s || "chat" in s || "sms" in s ->
+            hasAnyWord(s, "whatsapp", "message", "chat", "sms") || "হোয়াটসঅ্যাপ" in raw || "মেসেজ" in raw ->
                 MotionGraphicCard(
                     panelTitle = speaker.take(12).ifBlank { "MESSAGE" },
                     kind = MotionPanelKind.AUTO,
@@ -1710,19 +1905,19 @@ object StoryAndJsonEngine {
                     phoneBigNumber = badge,
                     phoneLines = listOf(raw.take(22))
                 )
-            "jar" in s || "বয়াম" in raw || "জমা" in raw || "saving" in s || "সঞ্চয়" in raw || "সঞ্চয়" in raw ->
+            hasAnyWord(s, "jar", "saving", "savings") || "বয়াম" in raw || "জমা" in raw || "সঞ্চয়" in raw ->
                 MotionGraphicCard(panelTitle = "SAVINGS JAR", moneyBadge = badge.ifBlank { "৳ Saving" }, kind = MotionPanelKind.JAR)
-            "envelope" in s || "খাম" in raw || "budget" in s || "বাজেট" in raw ->
+            hasAnyWord(s, "envelope", "budget") || "খাম" in raw || "বাজেট" in raw ->
                 MotionGraphicCard(panelTitle = "3 ENVELOPES", moneyBadge = badge, kind = MotionPanelKind.ENVELOPE)
-            "28 day" in s || "calendar" in s || "ক্যালেন্ডার" in raw || "মাস" in raw || "দিন ধরে" in raw ->
+            hasAnyWord(s, "28 day", "28-day", "calendar") || "ক্যালেন্ডার" in raw || "দিন ধরে" in raw ->
                 MotionGraphicCard(panelTitle = "28-DAY TRACKER", moneyBadge = badge, kind = MotionPanelKind.CALENDAR)
-            "chart" in s || "double" in s || "দ্বিগুণ" in raw || "গ্রোথ" in raw || "growth" in s ->
+            hasAnyWord(s, "chart", "double", "growth") || "দ্বিগুণ" in raw || "গ্রোথ" in raw ->
                 MotionGraphicCard(panelTitle = "GROWTH", moneyBadge = badge, kind = MotionPanelKind.CHART)
-            "ledger" in s || "খাতা" in raw || "হিসাব" in raw || "account" in s || "write down" in s || "note" in s ->
+            hasAnyWord(s, "ledger", "account", "write down", "notebook") || "খাতা" in raw || "হিসাব" in raw ->
                 MotionGraphicCard(panelTitle = "LEDGER NOTEBOOK", moneyBadge = badge, rows = listOf(Triple("Income", badge.ifBlank { "+৳" }, "")), kind = MotionPanelKind.NOTEBOOK)
-            "rule" in s || "নিয়ম" in raw || "step" in s || "ধাপ" in raw ->
+            hasAnyWord(s, "rule", "rules", "step", "steps") || "নিয়ম" in raw || "ধাপ" in raw ->
                 MotionGraphicCard(panelTitle = "KEY RULES", checklist = listOf("Clear plan", "Daily action"), kind = MotionPanelKind.RULES)
-            "before" in s || "after" in s || "vs" in s || "আগে" in raw || "তুলনা" in raw ->
+            hasAnyWord(s, "before", "after", "versus", "vs") || "আগে" in raw && "পরে" in raw || "তুলনা" in raw ->
                 MotionGraphicCard(panelTitle = "COMPARISON", rows = listOf(Triple("Old Way", "New Way", "")), kind = MotionPanelKind.COMPARISON)
             badge.isNotBlank() ->
                 MotionGraphicCard(panelTitle = "AMOUNT", moneyBadge = badge, headline = badge, kind = MotionPanelKind.MONEY)
@@ -1731,73 +1926,75 @@ object StoryAndJsonEngine {
     }
 
     fun extractTimeLabel(text: String): String {
-        val raw = text.trim()
+        val raw = MotionXCatalog.normalizeMatchText(text)
         val s = raw.lowercase()
         return when {
-            "সকাল" in raw || "morning" in s -> "Morning"
-            "দুপুর" in raw || "noon" in s -> "Midday"
-            "বিকেল" in raw || "afternoon" in s -> "Afternoon"
-            "সন্ধ্যা" in raw || "evening" in s -> "Evening"
-            "গভীর রাত" in raw || "midnight" in s -> "Midnight"
-            "রাত" in raw || "night" in s -> "Night"
-            "ভোর" in raw || "dawn" in s -> "Dawn"
+            "সকাল" in raw || hasWholeWord(s, "morning") -> "Morning"
+            "দুপুর" in raw || hasWholeWord(s, "noon") || hasWholeWord(s, "midday") -> "Midday"
+            "বিকেল" in raw || hasWholeWord(s, "afternoon") -> "Afternoon"
+            "সন্ধ্যা" in raw || hasWholeWord(s, "evening") -> "Evening"
+            "গভীর রাত" in raw || hasWholeWord(s, "midnight") -> "Midnight"
+            "রাত" in raw || hasWholeWord(s, "night") -> "Night"
+            "ভোর" in raw || hasWholeWord(s, "dawn") -> "Dawn"
             else -> ""
         }
     }
 
     fun extractLocationLabel(text: String, bgId: String): String {
         val bgSpec = MotionXCatalog.backgrounds.firstOrNull { it.id == bgId } ?: return ""
-        val s = text.lowercase()
-        return if (bgId != "courtyard" || "courtyard" in s || "উঠান" in text) bgSpec.name else ""
+        val norm = MotionXCatalog.normalizeMatchText(text)
+        val s = norm.lowercase()
+        return if (bgId != "courtyard" || hasWholeWord(s, "courtyard") || "উঠান" in norm) bgSpec.name else ""
     }
 
     fun extractBigCallout(text: String): Pair<String, Long> {
         val money = Regex("(৳\\s?[\\d,]+|\\$\\s?[\\d,]+|\\d+%)").find(text)?.value
         if (!money.isNullOrBlank() && "!" in text) return money to 0xFF15803DL
-        if ("সাবধান" in text || "danger" in text.lowercase()) return "ALERT!" to 0xFFB91C1CL
+        if ("সাবধান" in text || hasWholeWord(text.lowercase(), "danger")) return "ALERT!" to 0xFFB91C1CL
         return "" to 0xFFB03A2EL
     }
 
     fun detectTimeOfDayExtreme(text: String, bgId: String): TimeOfDay {
-        val raw = text.trim()
+        val raw = MotionXCatalog.normalizeMatchText(text)
         val s = raw.lowercase()
         return when {
-            "night" in bgId || "bedroom" in bgId || "night" in s || "midnight" in s ||
+            "night" in bgId || "bedroom" in bgId || hasAnyWord(s, "night", "midnight", "moonlight") ||
                 "রাত" in raw || "রাত্রি" in raw || "মধ্যরাত" in raw || "চাঁদ" in raw || "অন্ধকার" in raw -> TimeOfDay.NIGHT
-            "rain" in s || "storm" in s || "বৃষ্টি" in raw || "বর্ষা" in raw || "ঝড়" in raw || "ঝড়" in raw || "মেঘ" in raw -> TimeOfDay.RAIN
-            "sunset" in s || "evening" in s || "dusk" in s ||
+            bgId == "storm" || hasAnyWord(s, "rain", "rainy", "storm", "stormy") ||
+                "বৃষ্টি" in raw || "বর্ষা" in raw || "ঝড়" in raw || "মেঘ" in raw -> TimeOfDay.RAIN
+            hasAnyWord(s, "sunset", "evening", "dusk") ||
                 "সন্ধ্যা" in raw || "বিকেল" in raw || "গোধূলি" in raw -> TimeOfDay.SUNSET
-            "dawn" in s || "sunrise" in s || "morning" in s ||
+            hasAnyWord(s, "dawn", "sunrise", "morning") ||
                 "ভোর" in raw || "সকাল" in raw || "সূর্যোদয়" in raw -> TimeOfDay.DAWN
             else -> TimeOfDay.DAY
         }
     }
 
     fun detectAnimalsExtreme(text: String): List<String> {
-        val raw = text.trim()
+        val raw = MotionXCatalog.normalizeMatchText(text)
         val s = raw.lowercase()
         val found = mutableListOf<String>()
-        if ("cow" in s || "calf" in s || "গরু" in raw || "বাছুর" in raw || "গাভী" in raw) found.add("Cow")
-        if ("goat" in s || "ছাগল" in raw) found.add("Goat")
-        if ("chicken" in s || "hen" in s || "মুরগি" in raw || "হাঁস" in raw) found.add("Chicken")
-        if ("cat" in s || "kitten" in s || "বিড়াল" in raw || "বিড়াল" in raw) found.add("Cat")
-        if ("dog" in s || "puppy" in s || "কুকুর" in raw || "ছানা" in raw) found.add("Dog")
-        if ("bird" in s || "sparrow" in s || "পাখি" in raw || "চড়ুই" in raw || "চড়ুই" in raw) found.add("Sparrow")
-        if ("pigeon" in s || "কবুতর" in raw) found.add("Pigeon")
-        if ("horse" in s || "ঘোড়া" in raw || "ঘোড়া" in raw) found.add("Horse")
+        if (hasAnyWord(s, "cow", "calf") || hasBanglaCue(raw, "গরু", "বাছুর", "গাভী")) found.add("Cow")
+        if (hasAnyWord(s, "goat") || hasBanglaCue(raw, "ছাগল")) found.add("Goat")
+        if (hasAnyWord(s, "chicken", "hen", "rooster", "duck") || hasBanglaCue(raw, "মুরগি", "মোরগ", "হাঁস")) found.add("Chicken")
+        if (hasAnyWord(s, "cat", "kitten") || hasBanglaCue(raw, "বিড়াল")) found.add("Cat")
+        if (hasAnyWord(s, "dog", "puppy") || hasBanglaCue(raw, "কুকুর")) found.add("Dog")
+        if (hasAnyWord(s, "bird", "sparrow") || hasBanglaCue(raw, "পাখি", "চড়ুই")) found.add("Sparrow")
+        if (hasAnyWord(s, "pigeon", "dove") || hasBanglaCue(raw, "কবুতর")) found.add("Pigeon")
+        if (hasAnyWord(s, "horse", "pony") || hasBanglaCue(raw, "ঘোড়া")) found.add("Horse")
         return found.distinct().take(2)
     }
 
     fun detectVehiclesExtreme(text: String): List<String> {
-        val raw = text.trim()
+        val raw = MotionXCatalog.normalizeMatchText(text)
         val s = raw.lowercase()
         val found = mutableListOf<String>()
-        if ("bicycle" in s || "bike" in s || "সাইকেল" in raw) found.add("Bicycle")
-        if ("rickshaw" in s || "রিকশা" in raw) found.add("Rickshaw")
-        if ("boat" in s || "নৌকা" in raw || "ডিঙি" in raw) found.add("Boat")
-        if ("ambulance" in s || "অ্যাম্বুলেন্স" in raw) found.add("Ambulance")
-        if ("bus" in s || "বাস" in raw) found.add("Bus")
-        if ("car" in s || "গাড়ি" in raw || "গাড়ি" in raw) found.add("Car")
+        if (hasAnyWord(s, "bicycle", "bike") || hasBanglaCue(raw, "সাইকেল")) found.add("Bicycle")
+        if (hasAnyWord(s, "rickshaw") || hasBanglaCue(raw, "রিকশা")) found.add("Rickshaw")
+        if (hasAnyWord(s, "boat", "ferry") || hasBanglaCue(raw, "নৌকা", "ডিঙি")) found.add("Boat")
+        if (hasAnyWord(s, "ambulance") || hasBanglaCue(raw, "অ্যাম্বুলেন্স")) found.add("Ambulance")
+        if (hasAnyWord(s, "bus") || hasBanglaCue(raw, "বাস")) found.add("Bus")
+        if (hasAnyWord(s, "car", "taxi", "cab") || hasBanglaCue(raw, "গাড়ি")) found.add("Car")
         return found.distinct().take(2)
     }
 

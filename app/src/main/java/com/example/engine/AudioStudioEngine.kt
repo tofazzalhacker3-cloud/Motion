@@ -203,8 +203,13 @@ class AudioStudioEngine(private val context: Context) {
                     val startSample = (cursorSec * SAMPLE_RATE).roundToInt().coerceIn(0, totalSamples - 1)
                     val maxWritable = (durSec * SAMPLE_RATE).roundToInt().coerceAtMost(totalSamples - startSample)
                     val count = min(pcm.size, maxWritable)
+                    val clipped = pcm.size > maxWritable
+                    val fadeLen = min(count, (0.02f * SAMPLE_RATE).roundToInt())
                     for (s in 0 until count) {
-                        mixBuffer[startSample + s] = pcm[s]
+                        val gain = if (clipped && s >= count - fadeLen && fadeLen > 0) {
+                            (count - s).toFloat() / fadeLen.toFloat()
+                        } else 1f
+                        mixBuffer[startSample + s] = (pcm[s] * gain).roundToInt().toShort()
                     }
                 }
                 tempWav.delete()
@@ -692,10 +697,7 @@ class AudioStudioEngine(private val context: Context) {
         analysis: AudioAnalysisResult,
         ratio: AspectRatio
     ): ProjectDocument {
-        val rawLines = transcript.split('\n').map { it.trim() }.filter { it.isNotBlank() }
-        val lines = if (rawLines.size == 1 && rawLines[0].length > 90) {
-            rawLines[0].split(Regex("(?<=[.!?।])\\s+")).filter { it.isNotBlank() }
-        } else rawLines
+        val lines = StoryAndJsonEngine.splitSmartLines(transcript)
         val totalDur = analysis.durationSec.coerceAtLeast(3.0f)
 
         val clusterActors = listOf(
@@ -705,20 +707,24 @@ class AudioStudioEngine(private val context: Context) {
         )
 
         val segments = if (analysis.utterances.isNotEmpty()) analysis.utterances else listOf(UtteranceSegment(0f, totalDur, 140f, 0))
-        val defaultBgId = MotionXCatalog.detectBackgroundId("$title $transcript")
+        val defaultBgId = MotionXCatalog.detectBackgroundIdOrNull("$title $transcript") ?: "courtyard"
 
         val scenes = mutableListOf<CartoonScene>()
         var cursor = 0f
         var prevEmo: CharacterEmotion? = null
+        var prevBg = defaultBgId
+        var prevSpeaker = ""
+        val stageSlots = mutableMapOf<String, Float>()
+
         segments.forEachIndexed { idx, seg ->
             val segDur = ((seg.endSec - cursor).coerceAtLeast(1.6f))
             cursor += segDur
 
-            val lineRaw = lines.getOrNull(idx).orEmpty()
+            val lineRaw = StoryAndJsonEngine.stripListPrefix(lines.getOrNull(idx).orEmpty())
             val colon = lineRaw.indexOf(':')
             val speakerName: String
             val spokenText: String
-            if (colon in 1..25) {
+            if (colon in 1..25 && !lineRaw.substring(0, colon).trim().all { it.isDigit() }) {
                 speakerName = lineRaw.substring(0, colon).trim()
                 spokenText = lineRaw.substring(colon + 1).trim()
             } else {
@@ -729,10 +735,44 @@ class AudioStudioEngine(private val context: Context) {
 
             val emo = StoryAndJsonEngine.detectEmotionExtreme(spokenText, speakerName, prevEmo, idx, segments.size)
             prevEmo = emo
-            val sceneBg = MotionXCatalog.detectBackgroundId(spokenText).let { if (it == "courtyard") defaultBgId else it }
-            val activeRig = MotionXCatalog.findCharacterByNameOrId(speakerName)
-            val listenerRig = clusterActors.firstOrNull { it.id != activeRig.id } ?: clusterActors[1]
+            val sceneBg = MotionXCatalog.detectBackgroundIdOrNull(spokenText) ?: prevBg
+            val isNewPlace = sceneBg != prevBg
+            prevBg = sceneBg
 
+            val activeRig = MotionXCatalog.findCharacterByNameOrId(speakerName)
+            val mentioned = MotionXCatalog.findAllCharactersInText(spokenText, excludeIds = setOf(activeRig.id), limit = 2)
+            val companionRig = mentioned.firstOrNull()
+                ?: if (prevSpeaker.isNotBlank() && !prevSpeaker.equals(speakerName, true)) {
+                    MotionXCatalog.findCharacterByNameOrId(prevSpeaker)
+                } else {
+                    clusterActors.firstOrNull { it.id != activeRig.id } ?: clusterActors[1]
+                }
+            val cast = (listOf(activeRig, companionRig) + mentioned).distinctBy { it.id }.take(3)
+            val positioned = StoryAndJsonEngine.assignStableActorSlots(cast, stageSlots)
+            val leadX = positioned.firstOrNull { it.first.id == activeRig.id }?.second ?: 0.34f
+            val partnerX = positioned.firstOrNull { it.first.id != activeRig.id }?.second
+            val action = StoryAndJsonEngine.detectActionExtreme(spokenText, emo).let {
+                if (it in setOf(CharacterAction.IDLE, CharacterAction.THINK)) CharacterAction.TALK else it
+            }
+
+            val actors = positioned.map { (rig, x) ->
+                val isLead = rig.id == activeRig.id
+                ActorSpec(
+                    id = rig.id,
+                    name = if (isLead) speakerName else rig.name,
+                    x = x,
+                    action = if (isLead) action else CharacterAction.IDLE,
+                    emotion = if (isLead) emo else CharacterEmotion.NORMAL,
+                    facingLeft = when {
+                        isLead && partnerX != null -> x > partnerX
+                        !isLead -> x > leadX
+                        else -> x > 0.55f
+                    }
+                )
+            }.sortedBy { it.x }
+            prevSpeaker = speakerName
+
+            val (shot, move) = StoryAndJsonEngine.detectCameraExtreme(spokenText, emo, actors.size, isNewPlace)
             scenes.add(
                 CartoonScene(
                     speaker = speakerName,
@@ -741,14 +781,15 @@ class AudioStudioEngine(private val context: Context) {
                     emotion = emo,
                     bgId = sceneBg,
                     durationSec = segDur,
-                    cameraShot = if (idx % 2 == 0) CameraShot.MEDIUM else CameraShot.CLOSEUP,
-                    actors = listOf(
-                        ActorSpec(activeRig.id, speakerName, 0.36f, action = CharacterAction.TALK, emotion = emo),
-                        ActorSpec(listenerRig.id, listenerRig.name, 0.68f, action = CharacterAction.IDLE, emotion = CharacterEmotion.NORMAL, facingLeft = true)
-                    ),
+                    cameraShot = shot,
+                    cameraMove = move,
+                    actors = actors,
                     animals = StoryAndJsonEngine.detectAnimalsExtreme(spokenText),
                     vehicles = StoryAndJsonEngine.detectVehiclesExtreme(spokenText),
-                    timeOfDay = StoryAndJsonEngine.detectTimeOfDayExtreme(spokenText, sceneBg)
+                    timeOfDay = StoryAndJsonEngine.detectTimeOfDayExtreme(spokenText, sceneBg),
+                    motionGraphic = StoryAndJsonEngine.autoDetectMotionGraphic(spokenText, speakerName),
+                    timeLabel = StoryAndJsonEngine.extractTimeLabel(spokenText),
+                    locationLabel = StoryAndJsonEngine.extractLocationLabel(spokenText, sceneBg)
                 )
             )
         }

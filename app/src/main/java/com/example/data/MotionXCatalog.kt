@@ -774,80 +774,136 @@ object MotionXCatalog {
         )
     )
 
+    fun normalizeMatchText(input: String): String {
+        if (input.isEmpty()) return ""
+        return input
+            .replace("\u200B", "")
+            .replace("\u200C", "")
+            .replace("\u200D", "")
+            // Compose common decomposed Bangla nukta characters keyboard variants
+            .replace("\u09AF\u09BC", "\u09DF") // য়
+            .replace("\u09A1\u09BC", "\u09DC") // ড়
+            .replace("\u09A2\u09BC", "\u09DD") // ঢ়
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
     private val castKeywords: List<Pair<String, String>> = listOf(
-        "shashuri" to "শাশুড়ি", "shashuri" to "shashuri",
-        "nazma" to "নাজমা", "nazma" to "nazma",
-        "selim" to "সেলিম", "selim" to "selim",
-        "chachi" to "চাচি", "chachi" to "chachi", "chachi" to "aunt",
-        "jamai" to "জামাই", "jamai" to "jamai",
-        "bou" to "বউ", "bou" to "bride",
-        "agri" to "কৃষি কর্মকর্তা", "agri" to "agri",
-        "judge" to "বিচারক", "judge" to "জজ", "judge" to "judge", "judge" to "magistrate",
-        "lawyer" to "আইনজীবী", "lawyer" to "উকিল", "lawyer" to "lawyer", "lawyer" to "advocate",
-        "police" to "পুলিশ", "police" to "দারোগা", "police" to "ওসি", "police" to "police",
-        "officer" to "অফিসার", "officer" to "officer", "officer" to "inspector",
-        "delivery" to "ডেলিভারি", "delivery" to "পিওন", "delivery" to "delivery", "delivery" to "courier",
-        "doctor" to "ডাক্তার", "doctor" to "চিকিৎসক", "doctor" to "করিম", "doctor" to "doctor", "doctor" to "daktar",
-        "nurse" to "নার্স", "nurse" to "সেবিকা", "nurse" to "মায়া", "nurse" to "nurse",
-        "teacherf" to "শিক্ষিকা", "teacherf" to "ম্যাডাম", "teacherf" to "মিস", "teacherf" to "clara",
-        "teacher" to "শিক্ষক", "teacher" to "স্যার", "teacher" to "মাস্টার", "teacher" to "রহমান", "teacher" to "teacher",
-        "shopkeeper" to "দোকানদার", "shopkeeper" to "দোকানী", "shopkeeper" to "তারেক", "shopkeeper" to "shopkeeper", "shopkeeper" to "dokandar",
-        "moneylender" to "মহাজন", "moneylender" to "lender",
-        "farmer" to "কৃষক", "farmer" to "চাষি", "farmer" to "হামিদ", "farmer" to "farmer", "farmer" to "krishok",
-        "scientist" to "বিজ্ঞানী", "scientist" to "গবেষক", "scientist" to "scientist", "scientist" to "nova",
-        "chef" to "বাবুর্চি", "chef" to "রাঁধুনি", "chef" to "chef", "chef" to "cook",
-        "workerf" to "নারী শ্রমিক", "workerf" to "সহকারী",
-        "worker" to "শ্রমিক", "worker" to "মিস্ত্রি", "worker" to "বাবু", "worker" to "worker", "worker" to "builder",
-        "imam" to "ইমাম", "imam" to "হুজুর", "imam" to "imam",
-        "leader" to "চেয়ারম্যান", "leader" to "মেম্বার", "leader" to "নেতা", "leader" to "chairman", "leader" to "leader",
-        "rickshaw" to "রিকশাওয়ালা", "rickshaw" to "rickshaw",
-        "boatman" to "মাঝি", "boatman" to "boatman",
-        "reporter" to "সাংবাদিক", "reporter" to "রিপোর্টার", "reporter" to "reporter", "reporter" to "aria",
-        "rafi" to "রাফি", "rafi" to "রফি", "rafi" to "rafi",
-        "mina" to "মিনা", "mina" to "মীনা", "mina" to "mina", "mina" to "meena",
-        "sumon" to "সুমন", "sumon" to "sumon",
-        "grandma" to "দাদি", "grandma" to "দাদী", "grandma" to "নানি", "grandma" to "নানী", "grandma" to "grandma", "grandma" to "dadi", "grandma" to "nani",
-        "grandpa" to "শ্বশুর", "grandpa" to "দাদা", "grandpa" to "নানা", "grandpa" to "মুরুব্বি", "grandpa" to "grandpa", "grandpa" to "dada", "grandpa" to "nana",
-        "mother" to "আম্মু", "mother" to "আম্মা", "mother" to "জননী", "mother" to "মা", "mother" to "mom", "mother" to "mother", "mother" to "ammu", "mother" to "amma",
-        "father" to "বাবা", "father" to "আব্বু", "father" to "আব্বা", "father" to "পিতা", "father" to "dad", "father" to "father", "father" to "papa", "father" to "baba",
-        "student_girl" to "ছাত্রী", "student_girl" to "নাদিয়া", "student_girl" to "নাদিয়া", "student_girl" to "nadia", "student_girl" to "shali", "student_girl" to "শ্যালিকা",
-        "student_boy" to "ছাত্র", "student_boy" to "লিও", "student_boy" to "student", "student_boy" to "shala", "student_boy" to "শ্যালক",
-        "kid_girl" to "খুকি", "kid_girl" to "মেয়ে", "kid_girl" to "মেয়ে", "kid_girl" to "বোন", "kid_girl" to "girl", "kid_girl" to "lily",
-        "kid_boy" to "খোকা", "kid_boy" to "বালক", "kid_boy" to "শিশু", "kid_boy" to "বাচ্চা", "kid_boy" to "ছেলে", "kid_boy" to "boy", "kid_boy" to "kid", "kid_boy" to "toby"
+        // Leads & Family
+        "rafi" to "rafi", "rafi" to "রফি", "rafi" to "রাফি", "rafi" to "hero", "rafi" to "boy",
+        "mina" to "mina", "mina" to "মিনা", "mina" to "meena", "mina" to "মীনা",
+        "sumon" to "sumon", "sumon" to "সুমন", "sumon" to "friend", "sumon" to "বন্ধু",
+        "nazma" to "nazma", "nazma" to "নাজমা", "nazma" to "নাসিমা", "nazma" to "নাজমা আপা",
+        "shashuri" to "hena", "shashuri" to "shashuri", "shashuri" to "হেনা", "shashuri" to "শাশুড়ি", "shashuri" to "শাশুড়ি",
+        "selim" to "selim", "selim" to "সেলিম", "selim" to "husband", "selim" to "স্বামী",
+        "chachi" to "chachi", "chachi" to "চাচি", "chachi" to "চাচী", "chachi" to "খালা", "chachi" to "aunt",
+        "mother" to "mother", "mother" to "mom", "mother" to "mama", "mother" to "আম্মু", "mother" to "আম্মা", "mother" to "মা", "mother" to "মায়ের", "mother" to "মায়ের", "mother" to "মাকে",
+        "father" to "father", "father" to "dad", "father" to "আব্বু", "father" to "আব্বা", "father" to "বাবা", "father" to "baba",
+        "grandma" to "grandma", "grandma" to "grandmother", "grandma" to "দাদি", "grandma" to "দাদী", "grandma" to "নানি", "grandma" to "নানী", "grandma" to "বুড়ি",
+        "grandpa" to "grandpa", "grandpa" to "grandfather", "grandpa" to "দাদা", "grandpa" to "নানা", "grandpa" to "বুড়ো",
+        "jamai" to "jamai", "jamai" to "জামাই", "jamai" to "বরের", "jamai" to "বর", "jamai" to "groom",
+        "bou" to "bou", "bou" to "bride", "bou" to "বউ", "bou" to "কনে",
+        // Educators & Students
+        "teacher" to "mr. rahman", "teacher" to "rahman", "teacher" to "teacher", "teacher" to "sir", "teacher" to "শিক্ষক", "teacher" to "মাস্টার", "teacher" to "স্যার", "teacher" to "রহমান",
+        "teacherf" to "clara", "teacherf" to "madam", "teacherf" to "শিক্ষিকা", "teacherf" to "আপা", "teacherf" to "ম্যাডাম",
+        "student_boy" to "leo", "student_boy" to "ছাত্র", "student_boy" to "student", "student_boy" to "লিও",
+        "student_girl" to "nadia", "student_girl" to "ছাত্রী", "student_girl" to "নাদিয়া", "student_girl" to "সাদিয়া",
+        // Medical
+        "doctor" to "dr. karim", "doctor" to "karim", "doctor" to "doctor", "doctor" to "physician", "doctor" to "ডাক্তার", "doctor" to "চিকিৎসক", "doctor" to "করিম",
+        "nurse" to "maya", "nurse" to "nurse", "nurse" to "নার্স", "nurse" to "মায়া",
+        // Commerce & Rural
+        "shopkeeper" to "shopkeeper", "shopkeeper" to "tariq", "shopkeeper" to "দোকানদার", "shopkeeper" to "দোকানি", "shopkeeper" to "বিক্রেতা", "shopkeeper" to "তারিক", "shopkeeper" to "রহিম",
+        "moneylender" to "mohajon", "moneylender" to "lender", "moneylender" to "মহাজন",
+        "farmer" to "farmer", "farmer" to "hamid", "farmer" to "কৃষক", "farmer" to "চাষি", "farmer" to "হামিদ", "farmer" to "করিম চাচা",
+        // Civic & Law & Science
+        "officer" to "inspector roy", "officer" to "inspector", "officer" to "ইন্সপেক্টর", "officer" to "অফিসার",
+        "police" to "kabir", "police" to "police", "police" to "constable", "police" to "পুলিশ", "police" to "দারোগা", "police" to "কবির",
+        "agri" to "anika", "agri" to "কৃষি কর্মকর্তা", "agri" to "কৃষি অফিসার", "agri" to "অনিকা",
+        "lawyer" to "sara", "lawyer" to "lawyer", "lawyer" to "advocate", "lawyer" to "উকিল", "lawyer" to "আইনজীবী", "lawyer" to "সারা",
+        "judge" to "judge", "judge" to "justice", "judge" to "vance", "judge" to "বিচারক", "judge" to "জজ",
+        "scientist" to "nova", "scientist" to "scientist", "scientist" to "বিজ্ঞানী", "scientist" to "গবেষক",
+        // Workers & Drivers & Kids & Media
+        "delivery" to "sam", "delivery" to "courier", "delivery" to "delivery", "delivery" to "ডেলিভারি",
+        "chef" to "chef", "chef" to "omar", "chef" to "cook", "chef" to "বাবুর্চি", "chef" to "রাঁধুনি",
+        "worker" to "babu", "worker" to "builder", "worker" to "শ্রমিক", "worker" to "মিস্ত্রি", "worker" to "বাবু",
+        "workerf" to "rupa", "workerf" to "artisan", "workerf" to "রুপা", "workerf" to "কর্মী",
+        "imam" to "imam", "imam" to "হুজুর", "imam" to "ইমাম", "imam" to "মাওলানা",
+        "leader" to "chairman", "leader" to "hasan", "leader" to "চেয়ারম্যান", "leader" to "মেম্বার", "leader" to "নেতা",
+        "rickshaw" to "saju", "rickshaw" to "rickshaw", "rickshaw" to "রিকশাওয়ালা", "rickshaw" to "চালক", "rickshaw" to "সাজু",
+        "boatman" to "majhi", "boatman" to "boatman", "boatman" to "মাঝি",
+        "kid_boy" to "toby", "kid_boy" to "খোকা", "kid_boy" to "শিশু", "kid_boy" to "বাচ্চা", "kid_boy" to "টবি",
+        "kid_girl" to "lily", "kid_girl" to "খুকি", "kid_girl" to "মেয়ে", "kid_girl" to "লিলি",
+        "reporter" to "aria", "reporter" to "reporter", "reporter" to "journalist", "reporter" to "সাংবাদিক", "reporter" to "আরিয়া"
     )
 
+    private fun isWordBoundaryChar(ch: Char): Boolean =
+        ch.isWhitespace() || ch in ",.:;!?|()[]{}\"'`—–-/<>\\।৳$"
+
+    private fun findKeywordIndex(rawNorm: String, lowerNorm: String, kw: String): Int {
+        if (kw.isBlank()) return -1
+        val kwNorm = normalizeMatchText(kw)
+        val kwLower = kwNorm.lowercase()
+        val isAsciiOnly = kwLower.all { it in 'a'..'z' || it == ' ' || it == '\'' || it == '-' }
+
+        if (kwNorm == "মা") {
+            val m = Regex("(^|[\\s,.:;!?।(\"'—-])মা(কে|য়ের|য়েরা|য়েরও|র|ও|[\\s,.:;!?।)\"'—-]|$)").find(rawNorm)
+            return if (m != null) {
+                val idx = rawNorm.indexOf("মা", m.range.first)
+                idx
+            } else -1
+        }
+
+        if (isAsciiOnly) {
+            // Strict word-boundary regex for English/Banglish so e.g. "car" never hits "scared"/"care", "tea" never hits "teacher"
+            val escaped = Regex.escape(kwLower)
+            val pattern = if (' ' in kwLower) {
+                Regex("(?<![a-z0-9])$escaped(?:s|'s)?(?![a-z0-9])")
+            } else {
+                Regex("(?<![a-z0-9])$escaped(?:s|es|ed|ing|'s)?(?![a-z0-9])")
+            }
+            return pattern.find(lowerNorm)?.range?.first ?: -1
+        }
+
+        // Bangla / non-ASCII boundary-aware search (require boundary before keyword start)
+        var searchFrom = 0
+        while (searchFrom < rawNorm.length) {
+            val idx = rawNorm.indexOf(kwNorm, startIndex = searchFrom)
+            if (idx < 0) return -1
+            val startOk = idx == 0 || isWordBoundaryChar(rawNorm[idx - 1])
+            // Short <=3 char Bangla words also require boundary/inflection after to avoid splitting unrelated words
+            val endPos = idx + kwNorm.length
+            val endOk = if (kwNorm.length <= 3) {
+                endPos >= rawNorm.length || isWordBoundaryChar(rawNorm[endPos]) ||
+                    rawNorm[endPos] in setOf('ে', 'র', 'য়', 'ত', 'া', 'ি', 'ু', 'স') ||
+                    rawNorm.substring(endPos).startsWith("ের") ||
+                    rawNorm.substring(endPos).startsWith("কে") ||
+                    rawNorm.substring(endPos).startsWith("তে") ||
+                    rawNorm.substring(endPos).startsWith("টা") ||
+                    rawNorm.substring(endPos).startsWith("টি") ||
+                    rawNorm.substring(endPos).startsWith("য়ে")
+            } else true
+            if (startOk && endOk) return idx
+            searchFrom = idx + 1
+        }
+        return -1
+    }
+
     fun findCharacterByNameOrId(query: String?): CharacterRig {
-        val raw = query?.trim().orEmpty()
+        val raw = normalizeMatchText(query.orEmpty())
         val q = raw.lowercase()
         if (q.isBlank()) return characters.first()
-        characters.firstOrNull { it.id.equals(q, true) || it.name.equals(q, true) }?.let { return it }
+        characters.firstOrNull { it.id.equals(q, true) || normalizeMatchText(it.name).equals(raw, true) }?.let { return it }
 
-        val tokens = q.split(Regex("[\\s,.:;!?|()\\[\\]\\-]+")).filter { it.isNotBlank() }.toSet()
-
-        // Match earliest keyword in text (respecting word boundary for short Bangla "মা")
         var bestId: String? = null
+        var bestScore = Int.MIN_VALUE
         var bestIdx = Int.MAX_VALUE
         for ((id, kw) in castKeywords) {
-            if (kw == "মা") {
-                val m = Regex("(^|[\\s,.:;!?।])মা([\\s,.:;!?।ের]|$)").find(raw)
-                if (m != null && m.range.first < bestIdx) {
-                    bestIdx = m.range.first
-                    bestId = id
-                }
-            } else {
-                val isAsciiWord = kw.all { it in 'a'..'z' } && kw.length <= 4
-                val idx = if (isAsciiWord) {
-                    if (kw in tokens) q.indexOf(kw) else -1
-                } else {
-                    val i1 = raw.indexOf(kw)
-                    val i2 = q.indexOf(kw)
-                    when {
-                        i1 >= 0 && i2 >= 0 -> minOf(i1, i2)
-                        i1 >= 0 -> i1
-                        else -> i2
-                    }
-                }
-                if (idx >= 0 && idx < bestIdx) {
+            val idx = findKeywordIndex(raw, q, kw)
+            if (idx >= 0) {
+                // Prefer longer specific role/name match at earlier appearance
+                val score = kw.length * 8 - idx / 4
+                if (score > bestScore || (score == bestScore && idx < bestIdx)) {
+                    bestScore = score
                     bestIdx = idx
                     bestId = id
                 }
@@ -857,84 +913,84 @@ object MotionXCatalog {
     }
 
     fun findAllCharactersInText(text: String, excludeIds: Set<String> = emptySet(), limit: Int = 4): List<CharacterRig> {
-        val q = text.lowercase()
-        val tokens = q.split(Regex("[\\s,.:;!?|()\\[\\]\\-]+")).filter { it.isNotBlank() }.toSet()
-        val hits = mutableListOf<Pair<Int, String>>()
+        val raw = normalizeMatchText(text)
+        val q = raw.lowercase()
+        val earliestById = mutableMapOf<String, Int>()
         for ((id, kw) in castKeywords) {
             if (id in excludeIds) continue
-            val idx = if (kw == "মা") {
-                Regex("(^|[\\s,.:;!?।])মা([\\s,.:;!?।ের]|$)").find(text)?.range?.first ?: -1
-            } else if (kw.all { it in 'a'..'z' } && kw.length <= 4) {
-                if (kw in tokens) q.indexOf(kw) else -1
-            } else {
-                val i = text.indexOf(kw, ignoreCase = true)
-                i
+            val idx = findKeywordIndex(raw, q, kw)
+            if (idx >= 0) {
+                val prev = earliestById[id]
+                if (prev == null || idx < prev) earliestById[id] = idx
             }
-            if (idx >= 0) hits.add(idx to id)
         }
-        return hits.sortedBy { it.first }
-            .map { it.second }
-            .distinct()
+        return earliestById.entries
+            .sortedBy { it.value }
+            .map { it.key }
             .take(limit)
             .mapNotNull { id -> characters.firstOrNull { it.id == id } }
     }
 
     /**
-     * Ported from HTML `BGKEY` + `MX2_BGKEY` + `detectBg(t)`:
-     * Matches earliest-appearing keyword first across English, Bangla, and Banglish!
+     * Ported & upgraded from HTML `BGKEY` + `MX2_BGKEY` + `detectBg(t)`:
+     * Combines specificity length + destination/location prepositions ("from X went to Y" -> Y!) + earliest position.
      */
     private val bgKeywords: List<Pair<String, String>> = listOf(
         // Specific civic / interior / outdoor cues (Bangla + English + Banglish)
         "agrioffice" to "কৃষি অফিস", "agrioffice" to "advisory office", "agrioffice" to "agri office",
-        "union" to "ইউনিয়ন", "union" to "union office", "union" to "civic center",
-        "court" to "আদালত", "court" to "কোর্ট", "court" to "courtroom", "court" to "court",
-        "policestation" to "থানা", "policestation" to "police station", "policestation" to "thana",
-        "hospital" to "হাসপাতাল", "hospital" to "ক্লিনিক", "hospital" to "ডাক্তারখানা", "hospital" to "hospital", "hospital" to "clinic", "hospital" to "doctor",
+        "union" to "ইউনিয়ন পরিষদ", "union" to "ইউনিয়ন", "union" to "union office", "union" to "civic center",
+        "court" to "আদালত", "court" to "কোর্ট", "court" to "কোর্টরুম", "court" to "courtroom", "court" to "court",
+        "policestation" to "পুলিশ স্টেশন", "policestation" to "থানা", "policestation" to "police station", "policestation" to "thana",
+        "hospital" to "হাসপাতাল", "hospital" to "ক্লিনিক", "hospital" to "ডাক্তারখানা", "hospital" to "hospital", "hospital" to "clinic", "hospital" to "ward",
         "bank" to "ব্যাংক", "bank" to "bank",
         "mosque" to "মসজিদ", "mosque" to "নামাজ", "mosque" to "mosque", "mosque" to "masjid",
-        "factory" to "কারখানা", "factory" to "গার্মেন্টস", "factory" to "factory", "factory" to "mill",
-        "stage" to "গায়ে হলুদ", "stage" to "অনুষ্ঠান", "stage" to "স্টেজ", "stage" to "বিয়ে", "stage" to "wedding", "stage" to "stage",
-        "station" to "স্টেশন", "station" to "রেল", "station" to "ট্রেন", "station" to "station", "station" to "train",
-        "storm" to "ঝড়", "storm" to "তুফান", "storm" to "storm", "storm" to "tempest",
-        "orchard" to "আমবাগান", "orchard" to "বাগান", "orchard" to "orchard", "orchard" to "mango", "orchard" to "garden",
-        "bamboo" to "বাঁশবাগান", "bamboo" to "বাঁশ", "bamboo" to "bamboo",
-        "tea_stall" to "চায়ের দোকান", "tea_stall" to "চায়ের", "tea_stall" to "চা দোকান", "tea_stall" to "চা খে", "tea_stall" to "tea stall", "tea_stall" to "cafe",
-        "super" to "সুপারশপ", "super" to "সুপার মার্কেট", "super" to "supermarket", "super" to "mart",
-        "grocery" to "মুদি দোকান", "grocery" to "মুদি", "grocery" to "grocery",
-        "haat" to "হাট", "haat" to "haat",
+        "factory" to "কারখানা", "factory" to "গার্মেন্টস", "factory" to "factory", "factory" to "garment",
+        "stage" to "গায়ে হলুদ", "stage" to "অনুষ্ঠান", "stage" to "স্টেজ", "stage" to "বিয়ের আসর", "stage" to "wedding stage", "stage" to "stage",
+        "station" to "রেল স্টেশন", "station" to "স্টেশন", "station" to "প্ল্যাটফর্ম", "station" to "train station", "station" to "railway station", "station" to "station",
+        "storm" to "কালবৈশাখী", "storm" to "ঝড়", "storm" to "তুফান", "storm" to "storm", "storm" to "tempest",
+        "orchard" to "আমবাগান", "orchard" to "বাগান", "orchard" to "orchard", "orchard" to "mango grove", "orchard" to "garden",
+        "bamboo" to "বাঁশবাগান", "bamboo" to "bamboo grove", "bamboo" to "bamboo",
+        "tea_stall" to "চায়ের দোকান", "tea_stall" to "চায়ের দোকান", "tea_stall" to "চা দোকান", "tea_stall" to "tea stall", "tea_stall" to "tea shop", "tea_stall" to "cafe",
+        "super" to "সুপারশপ", "super" to "সুপার মার্কেট", "super" to "supermarket", "super" to "super shop",
+        "grocery" to "মুদি দোকান", "grocery" to "মুদির দোকান", "grocery" to "grocery",
+        "haat" to "হাটবাজার", "haat" to "হাট", "haat" to "haat",
         "market" to "বাজার", "market" to "মার্কেট", "market" to "market", "market" to "bazaar", "market" to "bazar",
-        "shop" to "ফার্মেসি", "shop" to "দোকান", "shop" to "dokan", "shop" to "shop", "shop" to "store", "shop" to "ledger",
-        "classroom" to "শ্রেণিকক্ষ", "classroom" to "ক্লাস", "classroom" to "ব্ল্যাকবোর্ড", "classroom" to "classroom", "classroom" to "study", "classroom" to "blackboard",
-        "school" to "স্কুল", "school" to "বিদ্যালয়", "school" to "বিদ্যালয়", "school" to "পাঠশালা", "school" to "school", "school" to "campus", "school" to "iskul",
-        "pond" to "পুকুর", "pond" to "ডোবা", "pond" to "কচুরিপানা", "pond" to "pond",
-        "river" to "নদী", "river" to "নদীর", "river" to "ঘাট", "river" to "খাল", "river" to "নৌকা", "river" to "river", "river" to "riverbank", "river" to "boat", "river" to "nodi",
+        "shop" to "ফার্মেসি", "shop" to "দোকান", "shop" to "dokan", "shop" to "shop", "shop" to "store", "shop" to "bakery",
+        "classroom" to "শ্রেণিকক্ষ", "classroom" to "ক্লাসরুম", "classroom" to "ব্ল্যাকবোর্ড", "classroom" to "classroom", "classroom" to "blackboard",
+        "school" to "বিদ্যালয়", "school" to "স্কুল", "school" to "পাঠশালা", "school" to "school", "school" to "campus", "school" to "iskul",
+        "pond" to "পুকুর", "pond" to "ডোবা", "pond" to "পুকুরঘাট", "pond" to "pond",
+        "river" to "নদীর ঘাট", "river" to "নদী", "river" to "নদীর", "river" to "ঘাট", "river" to "খাল", "river" to "riverbank", "river" to "river", "river" to "nodi",
         "bridge" to "সেতু", "bridge" to "ব্রিজ", "bridge" to "সাঁকো", "bridge" to "bridge",
-        "storeroom" to "আচার বানান", "storeroom" to "স্টোর", "storeroom" to "বয়াম", "storeroom" to "pantry", "storeroom" to "storeroom",
-        "kitchen" to "রান্নাঘর", "kitchen" to "চুলা", "kitchen" to "রান্না", "kitchen" to "kitchen", "kitchen" to "cook",
-        "bedroom" to "শোবার ঘর", "bedroom" to "বিছানা", "bedroom" to "মশারি", "bedroom" to "খাট", "bedroom" to "bedroom", "bedroom" to "suitcase", "bedroom" to "sleep",
-        "living_room" to "বসার ঘর", "living_room" to "ড্রইং", "living_room" to "সোফা", "living_room" to "living room", "living_room" to "sofa",
+        "storeroom" to "আচার বানান", "storeroom" to "স্টোররুম", "storeroom" to "ভান্ডারঘর", "storeroom" to "pantry", "storeroom" to "storeroom",
+        "kitchen" to "রান্নাঘর", "kitchen" to "চুলা", "kitchen" to "kitchen",
+        "bedroom" to "শোবার ঘর", "bedroom" to "বিছানা", "bedroom" to "মশারি", "bedroom" to "খাট", "bedroom" to "bedroom", "bedroom" to "bedside",
+        "living_room" to "বসার ঘর", "living_room" to "ড্রইংরুম", "living_room" to "ড্রইং রুম", "living_room" to "সোফা", "living_room" to "living room", "living_room" to "sofa",
         "veranda" to "বারান্দা", "veranda" to "দাওয়া", "veranda" to "veranda", "veranda" to "porch",
-        "motherhouse" to "মায়ের বাড়ি", "motherhouse" to "মায়ের বাড়ি", "motherhouse" to "mother's house",
+        "motherhouse" to "মায়ের বাড়ি", "motherhouse" to "বাপের বাড়ি", "motherhouse" to "mother's house",
         "roof" to "ছাদ", "roof" to "rooftop", "roof" to "roof",
-        "office" to "অফিস", "office" to "মিটিং", "office" to "office", "office" to "desk",
-        "lab" to "ল্যাব", "lab" to "গবেষণা", "lab" to "বিজ্ঞান", "lab" to "lab", "lab" to "experiment",
+        "office" to "অফিস", "office" to "মিটিং রুম", "office" to "office",
+        "lab" to "ল্যাবরেটরি", "lab" to "ল্যাব", "lab" to "গবেষণাগার", "lab" to "lab", "lab" to "laboratory",
         "library" to "লাইব্রেরি", "library" to "গ্রন্থাগার", "library" to "library",
-        "farm" to "খামার", "farm" to "গোয়াল", "farm" to "দুধ", "farm" to "farm", "farm" to "dairy",
-        "field" to "ধানক্ষেত", "field" to "ক্ষেত", "field" to "মাঠ", "field" to "ফসল", "field" to "wheat", "field" to "rice field", "field" to "meadow",
-        "forest" to "জঙ্গল", "forest" to "বন", "forest" to "forest", "forest" to "jungle", "forest" to "woods",
-        "city_street" to "শহরের রাস্তা", "city_street" to "রাস্তা", "city_street" to "সড়ক", "city_street" to "শহর", "city_street" to "street", "city_street" to "city", "city_street" to "avenue",
-        "night_road" to "মধ্যরাত", "night_road" to "অন্ধকার", "night_road" to "গভীর রাত", "night_road" to "midnight", "night_road" to "night road", "night_road" to "dark lane",
-        "courtyard" to "উঠান", "courtyard" to "আঙিনা", "courtyard" to "বাড়ি", "courtyard" to "বাড়ি", "courtyard" to "courtyard", "courtyard" to "bari",
-        "home" to "ঘর", "home" to "বাসা", "home" to "ফ্ল্যাট", "home" to "home", "home" to "house"
+        "farm" to "খামার", "farm" to "গোয়ালঘর", "farm" to "dairy farm", "farm" to "farm",
+        "field" to "ধানক্ষেত", "field" to "ফসলের মাঠ", "field" to "ক্ষেত", "field" to "মাঠ", "field" to "rice field", "field" to "paddy field", "field" to "meadow", "field" to "field",
+        "forest" to "জঙ্গল", "forest" to "গহীন বন", "forest" to "forest", "forest" to "jungle", "forest" to "woods",
+        "city_street" to "শহরের রাস্তা", "city_street" to "রাজপথ", "city_street" to "রাস্তা", "city_street" to "সড়ক", "city_street" to "শহর", "city_street" to "city street", "city_street" to "street", "city_street" to "city", "city_street" to "avenue",
+        "night_road" to "অন্ধকার রাস্তা", "night_road" to "গভীর রাত", "night_road" to "মধ্যরাত", "night_road" to "midnight", "night_road" to "night road", "night_road" to "dark lane",
+        "courtyard" to "উঠান", "courtyard" to "উঠোন", "courtyard" to "আঙিনা", "courtyard" to "বাড়ি", "courtyard" to "courtyard", "courtyard" to "bari",
+        "village" to "গ্রাম", "village" to "পাড়া", "village" to "village", "village" to "gram",
+        "home" to "ঘর", "home" to "বাসা", "home" to "ফ্ল্যাট", "home" to "apartment", "home" to "home", "home" to "house"
     )
 
+    private val originMarkers = listOf("থেকে", "ছেড়ে", "বেরিয়ে", "বের হয়ে", "ছাড়ল", "from ", "left ", "leaving ")
+    private val destMarkers = listOf("গেল", "গেলাম", "যাই", "যাচ্ছে", "পৌঁছ", "ঢুক", "এসে", "ভেতরে", "সামনে", "to ", "into ", "at ", "in ", "inside ", "arrived ", "reached ", "entered ")
+
     fun detectBackgroundIdOrNull(placeOrText: String): String? {
-        val raw = placeOrText.trim()
+        val raw = normalizeMatchText(placeOrText)
         if (raw.isBlank()) return null
         val s = raw.lowercase()
-        backgrounds.firstOrNull { it.id.equals(s, true) || it.name.equals(s, true) }?.let { return it.id }
+        backgrounds.firstOrNull { it.id.equals(s, true) || normalizeMatchText(it.name).equals(raw, true) }?.let { return it.id }
 
-        // Handle short HTML ID aliases directly
+        // Handle direct HTML ID aliases cleanly
         when (s) {
             "tea" -> return "tea_stall"
             "street", "city" -> return "city_street"
@@ -945,20 +1001,39 @@ object MotionXCatalog {
             "living", "flat" -> return "living_room"
         }
 
-        // Earliest index wins (mirroring HTML `detectBg` & `MX2_BGKEY` behavior)
+        // Specificity + context-aware scoring (no substring collisions; destination beats origin!)
         var bestId: String? = null
+        var bestScore = Int.MIN_VALUE
         var bestIdx = Int.MAX_VALUE
+
         for ((id, kw) in bgKeywords) {
-            val idx = raw.indexOf(kw, ignoreCase = true)
-            if (idx in 0 until bestIdx) {
+            val idx = findKeywordIndex(raw, s, kw)
+            if (idx < 0) continue
+
+            val kwNorm = normalizeMatchText(kw)
+            val before = s.substring((idx - 18).coerceAtLeast(0), idx)
+            val after = s.substring(idx, (idx + kwNorm.length + 24).coerceAtMost(s.length))
+
+            var score = kwNorm.length * 10
+            if (' ' in kwNorm || kwNorm.length >= 7) score += 20
+            val isOrigin = originMarkers.any { it in after.take(kwNorm.length + 14) || it in before }
+            val isDest = destMarkers.any { it in after || it in before }
+            if (isOrigin) score -= 95
+            if (isDest && !isOrigin) score += 65
+
+            // Small earliest-index tiebreaker
+            val rankScore = score - (idx / 12)
+            if (rankScore > bestScore || (rankScore == bestScore && idx < bestIdx)) {
+                bestScore = rankScore
                 bestIdx = idx
                 bestId = id
             }
         }
         if (bestId != null) return bestId
 
-        if ("গ্রাম" in raw || "পাড়া" in raw || "village" in s || "gram" in s) return "village"
-        if ("রাত" in raw || "night" in s || "raat" in s) return "night_road"
+        if (findKeywordIndex(raw, s, "রাত") >= 0 || findKeywordIndex(raw, s, "night") >= 0 || findKeywordIndex(raw, s, "raat") >= 0) {
+            return "night_road"
+        }
         return null
     }
 
