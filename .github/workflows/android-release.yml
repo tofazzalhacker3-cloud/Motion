@@ -77,18 +77,69 @@ jobs:
           SECRET_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
           SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
-          # Always decode the repository's default debug keystore so debug builds match
+          # Ensure default debug.keystore exists (matches AI Studio & all CI builds for seamless updates)
           if [ -f "debug.keystore.base64" ]; then
-            base64 -d debug.keystore.base64 > "${GITHUB_WORKSPACE}/debug.keystore"
-            chmod 600 "${GITHUB_WORKSPACE}/debug.keystore"
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > "${GITHUB_WORKSPACE}/debug.keystore"
+          elif [ ! -f "${GITHUB_WORKSPACE}/debug.keystore" ]; then
+            echo "debug.keystore.base64 not found in checkout; restoring embedded default debug keystore."
+            cat << 'EOF' | tr -d '[:space:]' | base64 -d > "${GITHUB_WORKSPACE}/debug.keystore"
+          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
+          dF4EFJAnHENvz9TU9K7VMbqOxeveQWdmAgInEA==
+          EOF
           fi
+          chmod 600 "${GITHUB_WORKSPACE}/debug.keystore"
 
           # Use custom Play/Release keystore if configured in GitHub Secrets;
-          # otherwise derive a deterministic release keystore from debug.keystore.base64
+          # otherwise derive a deterministic release keystore from debug.keystore
           # so every GitHub build shares the exact same signature for seamless in-place updates.
           if [ -n "${SECRET_KEYSTORE_B64}" ] && [ -n "${SECRET_STORE_PASS}" ] && [ -n "${SECRET_KEY_PASS}" ]; then
             echo "Using custom signing keystore from GitHub Secrets."
-            echo "${SECRET_KEYSTORE_B64}" | base64 -d > "${RUNNER_TEMP}/release.jks"
+            echo "${SECRET_KEYSTORE_B64}" | tr -d '[:space:]' | base64 -d > "${RUNNER_TEMP}/release.jks"
             chmod 600 "${RUNNER_TEMP}/release.jks"
             echo "KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=${SECRET_STORE_PASS}" >> "$GITHUB_ENV"
@@ -96,6 +147,7 @@ jobs:
             echo "SIGNING_MODE=Custom Keystore (GitHub Secret)" >> "$GITHUB_ENV"
           else
             echo "Using repository default consistent signature (matches across all builds for easy updates)."
+            rm -f "${RUNNER_TEMP}/default-upload.jks"
             keytool -importkeystore \
               -srckeystore "${GITHUB_WORKSPACE}/debug.keystore" \
               -srcstorepass android \
