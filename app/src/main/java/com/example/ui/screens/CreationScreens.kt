@@ -622,12 +622,17 @@ fun AiPromptBuilderScreen(
     var theme by remember { mutableStateOf(TextMotionTheme.MAROON) }
     var fullSchema by remember { mutableStateOf(false) }
     var languageMode by remember { mutableStateOf("Auto") }
+    var durationMinutes by remember { mutableFloatStateOf(1.0f) }
 
-    val generatedPrompt = remember(topic, mode, ratio, theme, fullSchema, languageMode) {
+    val durationPlan = remember(durationMinutes, mode) {
+        StoryAndJsonEngine.computeDurationPlan(durationMinutes, mode)
+    }
+
+    val generatedPrompt = remember(topic, mode, ratio, theme, fullSchema, languageMode, durationMinutes) {
         if (mode == VideoMode.CARTOON_2D) {
-            StoryAndJsonEngine.buildCartoonAiPrompt(topic, ratio, fullSchema, languageMode)
+            StoryAndJsonEngine.buildCartoonAiPrompt(topic, ratio, fullSchema, languageMode, durationMinutes)
         } else {
-            StoryAndJsonEngine.buildTextMotionAiPrompt(topic, theme, ratio, languageMode)
+            StoryAndJsonEngine.buildTextMotionAiPrompt(topic, theme, ratio, languageMode, durationMinutes)
         }
     }
 
@@ -642,7 +647,7 @@ fun AiPromptBuilderScreen(
             StudioCard {
                 Text("AI Application Form (JSON Generator)", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "1) Pick a topic & mode  2) Copy the schema prompt to Claude, ChatGPT, or Gemini  3) Paste the returned JSON into JSON-to-Video.",
+                    "1) Pick duration, topic & mode  2) Copy the Markdown JSON prompt to Claude, ChatGPT, or Gemini  3) Paste the returned ```json block into JSON-to-Video.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -651,7 +656,7 @@ fun AiPromptBuilderScreen(
                     value = topic,
                     onValueChange = { topic = it },
                     label = { Text("Video Topic (English or Bangla)") },
-                    placeholder = { Text("Leave blank to let AI pick a great story") },
+                    placeholder = { Text("e.g. Promo video for my expense tracker app...") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -669,6 +674,32 @@ fun AiPromptBuilderScreen(
                         label = { Text("Text Motion JSON") },
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     )
+                }
+
+                Text(
+                    "Target Video Length (${durationPlan.label} • ${durationPlan.sceneCountMin}–${durationPlan.sceneCountMax} scenes • ~${durationPlan.approxWords} words)",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        0.5f to "30 sec",
+                        1.0f to "1 min",
+                        2.0f to "2 min",
+                        3.0f to "3 min",
+                        5.0f to "5 min",
+                        8.0f to "8 min",
+                        10.0f to "10 min"
+                    ).forEach { (mins, lbl) ->
+                        FilterChip(
+                            selected = kotlin.math.abs(durationMinutes - mins) < 0.05f,
+                            onClick = { durationMinutes = mins },
+                            label = { Text(lbl) },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        )
+                    }
                 }
 
                 Text("Script Language", style = MaterialTheme.typography.titleSmall)
@@ -695,6 +726,18 @@ fun AiPromptBuilderScreen(
                         Switch(checked = fullSchema, onCheckedChange = { fullSchema = it })
                     }
                 } else {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "App / Website Mode: AI will first ask you in Bangla for screenshots if real UI visuals are needed, then generate the Markdown ```json motion video.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)

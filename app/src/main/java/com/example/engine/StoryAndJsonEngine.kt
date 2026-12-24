@@ -433,7 +433,7 @@ object StoryAndJsonEngine {
         val title = rootObj.optString("title").ifBlank { "Kinetic Motion Video" }
 
         val scenes = mutableListOf<TextMotionScene>()
-        for (i in 0 until scenesArray.length().coerceAtMost(120)) {
+        for (i in 0 until scenesArray.length().coerceAtMost(220)) {
             val item = scenesArray.optJSONObject(i) ?: continue
             val blockType = TextMotionBlockType.fromString(item.optString("type"))
             val label = item.optString("label")
@@ -1437,45 +1437,82 @@ object StoryAndJsonEngine {
     // 5. AI PROMPT BUILDER (Auto-Detects English or Bangla for Claude / ChatGPT / Gemini)
     // -------------------------------------------------------------------------
 
+    data class DurationPlan(
+        val totalSeconds: Int,
+        val sceneCountMin: Int,
+        val sceneCountMax: Int,
+        val avgSceneSec: Float,
+        val approxWords: Int,
+        val label: String
+    )
+
+    fun computeDurationPlan(durationMinutes: Float, mode: VideoMode): DurationPlan {
+        val totalSec = (durationMinutes.coerceIn(0.5f, 15f) * 60f).roundToInt()
+        val avgSec = if (mode == VideoMode.CARTOON_2D) 4.4f else 3.8f
+        val idealScenes = (totalSec / avgSec).roundToInt().coerceIn(6, 210)
+        val minScenes = (idealScenes - maxOf(1, (idealScenes * 0.08f).roundToInt())).coerceAtLeast(5)
+        val maxScenes = (idealScenes + maxOf(1, (idealScenes * 0.08f).roundToInt())).coerceAtMost(215)
+        val words = ((totalSec / 60f) * if (mode == VideoMode.CARTOON_2D) 115f else 125f).roundToInt()
+        val lbl = if (totalSec < 60) "${totalSec} sec" else if (totalSec % 60 == 0) "${totalSec / 60} min" else String.format("%.1f min", durationMinutes)
+        return DurationPlan(totalSec, minScenes, maxScenes, avgSec, words, lbl)
+    }
+
     fun buildCartoonAiPrompt(
         topic: String,
         ratio: AspectRatio,
         fullDetails: Boolean = false,
-        languageMode: String = "Auto"
+        languageMode: String = "Auto",
+        durationMinutes: Float = 1.0f
     ): String {
         val cleanTopic = topic.trim().ifBlank { "Choose an inspiring human story with an emotional twist" }
         val useBangla = languageMode.equals("Bangla", true) ||
             (languageMode.equals("Auto", true) && detectLanguage(cleanTopic) != DetectedLanguage.ENGLISH)
+        val plan = computeDurationPlan(durationMinutes, VideoMode.CARTOON_2D)
         val charList = MotionXCatalog.characters.joinToString(", ") { "${it.id}(${it.name})" }
         val bgList = MotionXCatalog.backgrounds.joinToString(", ") { it.id }
         val actionList = CharacterAction.entries.joinToString(", ") { it.id }
         val emotionList = CharacterEmotion.entries.joinToString(", ") { it.id }
 
         return buildString {
-            appendLine("Create a complete 2D animated story JSON for MotionX Studio.")
-            appendLine("Output ONLY valid JSON — no markdown fences, no commentary, no extra text.")
+            appendLine("You are a senior 2D animation director and story writer creating a complete video project JSON for MotionX Studio.")
             appendLine()
-            appendLine("Topic: $cleanTopic")
-            appendLine("Aspect Ratio: \"${ratio.label}\"")
-            appendLine("Spoken Script Language: ${if (useBangla) "Natural Bangla (Bengali Unicode script) for title, speaker names, text, and voiceText; keep JSON keys/IDs in English" else "English"}")
-            appendLine("Scenes: 6 to 10 scenes, 4-6 seconds each.")
-            appendLine("Voiceover rule: Keep voiceText natural, emotional, and paced slower with gentle '...' pauses where appropriate, with NO extra bracket tags or stage directions.")
+            appendLine("## STRICT OUTPUT FORMAT")
+            appendLine("- Return your final JSON **ONLY inside a single fenced Markdown code block** starting with ```json and ending with ```.")
+            appendLine("- Ensure 100% valid, parseable JSON (double quotes, no trailing commas, no comments inside JSON).")
+            appendLine("- Do NOT add explanation text inside the code block.")
             appendLine()
-            appendLine("Allowed character IDs: $charList")
-            appendLine("Allowed background IDs: $bgList")
-            appendLine("Allowed actions: $actionList")
-            appendLine("Allowed emotions: $emotionList")
+            appendLine("## VIDEO SPECIFICATIONS")
+            appendLine("- Topic: $cleanTopic")
+            appendLine("- Aspect Ratio: \"${ratio.label}\"")
+            appendLine("- Target Video Duration: **${plan.label} (${plan.totalSeconds} seconds total)**")
+            appendLine("- Required Scene Count: **${plan.sceneCountMin} to ${plan.sceneCountMax} scenes** (average ~${String.format("%.1f", plan.avgSceneSec)}s per scene so the sum of all scene `duration` values equals ~${plan.totalSeconds}s!)")
+            appendLine("- Target Spoken Word Budget: ~${plan.approxWords} words total")
+            appendLine("- Spoken Script Language: ${if (useBangla) "Natural Bangla (Bengali Unicode script) for title, speaker names, text, and voiceText; keep JSON keys/IDs in English" else "Natural English"}")
+            appendLine()
+            appendLine("## STORY PACING & VOICEOVER RULES")
+            appendLine("- Structure cleanly across the full ${plan.label}: Hook (0–10%) → Setup (10–30%) → Rising Conflict (30–65%) → Emotional Twist / Climax (65–85%) → Warm Resolution (85–100%).")
+            appendLine("- Keep `voiceText` pure, emotional, and slower-paced with gentle '...' pauses for natural breathing — NO stage directions or `[brackets]` inside `voiceText`.")
+            appendLine("- Keep character stage positions (`x` between 0.25 and 0.75) consistent across dialogue turns so speakers don't swap Left↔Right randomly.")
+            appendLine("- Match `bg` accurately to the place mentioned in each scene and keep continuity until the location changes.")
+            appendLine()
+            appendLine("## ALLOWED IDs")
+            appendLine("- Character IDs: $charList")
+            appendLine("- Background IDs: $bgList")
+            appendLine("- Actions: $actionList")
+            appendLine("- Emotions: $emotionList")
             if (fullDetails) {
-                appendLine("Allowed camera shots: es, ws, fs, ms, cu")
-                appendLine("Allowed camera movements: auto, zoomIn, zoomOut, pan, tracking, still")
-                appendLine("Allowed camera effects: none, dof, vignette, warm, sepia")
+                appendLine("- Camera shots: es, ws, fs, ms, cu")
+                appendLine("- Camera movements: auto, zoomIn, zoomOut, pan, tracking, still")
+                appendLine("- Camera effects: none, dof, vignette, warm, sepia")
             }
             appendLine()
-            appendLine("JSON Schema Example:")
+            appendLine("## MARKDOWN JSON SCHEMA EXAMPLE")
+            appendLine("```json")
             appendLine("""
             {
               "title": "${if (useBangla) "সততার খাতা" else "The Honest Ledger"}",
               "aspect_ratio": "${ratio.label}",
+              "targetDurationSec": ${plan.totalSeconds},
               "characters": [{"id": "rafi", "name": "${if (useBangla) "রফি" else "Rafi"}"}, {"id": "mina", "name": "${if (useBangla) "মিনা" else "Mina"}"}],
               "scenes": [
                 {
@@ -1484,9 +1521,9 @@ object StoryAndJsonEngine {
                   "voiceText": "${if (useBangla) "আজ... আমরা প্রতিটি হিসাব পরিষ্কারভাবে মিলিয়েছি।" else "Today... we finally balanced every single ledger page."}",
                   "emotion": "emotional",
                   "bg": "shop",
-                  "duration": 5.0,
+                  "duration": 4.8,
                   "actors": [
-                    {"id": "rafi", "action": "talk", "emotion": "emotional", "x": 0.35},
+                    {"id": "rafi", "action": "talk", "emotion": "emotional", "x": 0.34},
                     {"id": "mina", "action": "idle", "emotion": "happy", "x": 0.68}
                   ],
                   "camera": {"shot": "ms", "movement": "zoomIn", "effect": "warm"}
@@ -1494,6 +1531,7 @@ object StoryAndJsonEngine {
               ]
             }
             """.trimIndent())
+            appendLine("```")
         }
     }
 
@@ -1501,36 +1539,65 @@ object StoryAndJsonEngine {
         topic: String,
         theme: TextMotionTheme?,
         ratio: AspectRatio,
-        languageMode: String = "Auto"
+        languageMode: String = "Auto",
+        durationMinutes: Float = 1.0f
     ): String {
-        val cleanTopic = topic.trim().ifBlank { "Choose a high-retention educational or motivational creator topic" }
+        val cleanTopic = topic.trim().ifBlank { "Choose a high-retention app promo, educational breakdown, or motivational kinetic video topic" }
         val useBangla = languageMode.equals("Bangla", true) ||
             (languageMode.equals("Auto", true) && detectLanguage(cleanTopic) != DetectedLanguage.ENGLISH)
-        val chosenTheme = theme ?: TextMotionTheme.MAROON
+        val chosenTheme = theme ?: TextMotionTheme.BLACK_YELLOW
+        val plan = computeDurationPlan(durationMinutes, VideoMode.TEXT_MOTION)
+
         return buildString {
-            appendLine("Create a kinetic Text Motion JSON for MotionX Studio.")
-            appendLine("Output ONLY valid JSON — no markdown fences, no commentary, no extra text.")
+            appendLine("You are an elite Apple-Keynote / After-Effects level Kinetic Motion Graphics Director creating a complete Text Motion video JSON for MotionX Studio.")
             appendLine()
-            appendLine("Topic: $cleanTopic")
-            appendLine("Language: ${if (useBangla) "Bangla (Bengali Unicode) for title, label, highlight, items, and subtitle" else "English"}")
-            appendLine("Theme: \"${chosenTheme.id}\" (${chosenTheme.description})")
-            appendLine("Ratio: \"${ratio.label}\"")
-            appendLine("Scenes: 6 to 9 scenes, each 3.4 to 4.5 seconds.")
-            appendLine("Allowed scene types: hook, problem, solution, book, grid, list, steps, toggle, cta, yhook, stats, question, bars, stick")
+            appendLine("## STEP 1 — SMART SCREENSHOT CHECK (MANDATORY BEFORE WRITING JSON)")
+            appendLine("Check whether the topic involves an **app, mobile/web UI, software, SaaS product, website, dashboard, or step-by-step app tutorial**.")
+            appendLine("- **IF screenshots would make the motion video much more accurate and screenshots have NOT been uploaded yet:** DO NOT generate the JSON yet! First reply politely in natural **Bangla** asking the user for screenshots, like:")
+            appendLine("  > \"ভাই, এই অ্যাপ/ওয়েবসাইটের একদম প্রফেশনাল ও অ্যাকুরেট মোশন ভিডিও বানানোর জন্য দয়া করে কয়েকটি স্ক্রিনশট দিন (যেমন: হোম স্ক্রিন, মেইন ফিচার পেজ, এবং রেজাল্ট/প্রোফাইল স্ক্রিন)। স্ক্রিনশট দিলেই আমি আসল ফিচার, নাম, কালার ও ফ্লো দেখে পুরো Kinetic Motion JSON বানিয়ে দেব!\"")
+            appendLine("- **Once the user uploads screenshots** (or if the topic is a general motivational/educational topic that does NOT need screenshots): analyze every visible feature, label, stat, and workflow from the screenshots and proceed immediately to Step 2!")
             appendLine()
-            appendLine("JSON Example:")
+            appendLine("## STEP 2 — STRICT MARKDOWN JSON OUTPUT")
+            appendLine("- Output the complete JSON **ONLY inside a single fenced Markdown code block** (` ```json ... ``` `).")
+            appendLine("- 100% valid, copy-paste ready JSON — double quotes, no trailing commas, no comments inside the JSON block.")
+            appendLine()
+            appendLine("## VIDEO SPECIFICATIONS")
+            appendLine("- Topic: $cleanTopic")
+            appendLine("- Theme: \"${chosenTheme.id}\" (${chosenTheme.description})")
+            appendLine("- Aspect Ratio: \"${ratio.label}\"")
+            appendLine("- Target Video Duration: **${plan.label} (${plan.totalSeconds} seconds total)**")
+            appendLine("- Required Scene Count: **${plan.sceneCountMin} to ${plan.sceneCountMax} scenes** (mix block types rapidly every ~${String.format("%.1f", plan.avgSceneSec)}s so the sum of all `duration` values equals ~${plan.totalSeconds}s!)")
+            appendLine("- Target Spoken Word Budget: ~${plan.approxWords} words total")
+            appendLine("- Language: ${if (useBangla) "Natural Bangla (Bengali Unicode) for title, label, highlight, items, and subtitle; keep JSON keys/types/theme in English" else "Punchy modern English"}")
+            appendLine()
+            appendLine("## PRO KINETIC DESIGN RULES")
+            appendLine("- **Strong Hook first (0–3s)**: bold curiosity gap or pain-point `hook`/`yhook` scene.")
+            appendLine("- **High visual variety**: NEVER repeat the same block `type` back-to-back! Rotate dynamically through: `hook`, `yhook`, `problem`, `solution`, `stats`, `bars`, `list`, `steps`, `grid`, `book`, `toggle`, `question`, `stick`, `cta`.")
+            appendLine("- **Crisp short on-screen titles**: max 4–7 words per `title` so kinetic typography punches cleanly with zero clutter; put the key emotional/metric word in `highlight`.")
+            appendLine("- **Rich synced narration**: write smooth, natural `subtitle` / `voiceText` (matching spoken duration of each scene) so voiceover & CC captions hit every beat perfectly!")
+            appendLine("- For `stats` and `bars`, use real punchy numbers (e.g. \"98%\", \"10x\", \"Speed 94\", \"Quality 98\"). For `toggle`, use `\"Old Way / New Way\"` format.")
+            appendLine()
+            appendLine("## ALLOWED SCENE TYPES")
+            appendLine("hook, yhook, problem, solution, stats, bars, list, steps, grid, book, toggle, question, stick, cta")
+            appendLine()
+            appendLine("## MARKDOWN JSON SCHEMA EXAMPLE")
+            appendLine("```json")
             appendLine("""
             {
+              "title": "${if (useBangla) "প্রো মোশন ভিডিও" else "Pro Kinetic Promo"}",
               "theme": "${chosenTheme.id}",
               "ratio": "${ratio.label}",
+              "targetDurationSec": ${plan.totalSeconds},
               "sceneDuration": ${chosenTheme.defaultSceneSec},
               "scenes": [
-                {"type": "hook", "label": "Tip", "title": "${if (useBangla) "ভিডিও আপলোড করেও ভিউ আসছে না?" else "Uploading videos with zero views?"}", "highlight": "${if (useBangla) "ভিউ আসছে না" else "zero views"}", "subtitle": "${if (useBangla) "ভিডিও আপলোড করেও ভিউ আসছে না?" else "Uploading videos with zero views?"}", "emotion": "surprise"},
-                {"type": "list", "title": "${if (useBangla) "৩টি সমাধান" else "3 Fixes"}", "items": ["Strong hook", "Slower emotion voice", "Clear captions"], "subtitle": "${if (useBangla) "শক্তিশালী শুরু, আবেগী ভয়েস, আর স্পষ্ট ক্যাপশন ব্যবহার করুন।" else "Use a strong hook, slower emotional voiceover, and clear captions."}", "emotion": "normal"},
-                {"type": "cta", "title": "${if (useBangla) "এখনই শুরু করুন" else "Try MotionX Studio"}", "highlight": "CREATE", "subtitle": "${if (useBangla) "আজই আপনার গল্প তৈরি করুন।" else "Start building your next story today."}", "emotion": "excited"}
+                {"type": "hook", "label": "NEW LAUNCH", "title": "${if (useBangla) "এক ক্লিকেই প্রো ভিডিও!" else "Pro videos in one tap!"}", "highlight": "${if (useBangla) "এক ক্লিকেই" else "one tap"}", "subtitle": "${if (useBangla) "এখন আর ঘণ্টার পর ঘণ্টা এডিট করতে হবে না, এক ক্লিকেই তৈরি করুন প্রো ভিডিও!" else "Stop spending hours editing when you can launch pro motion videos in one tap."}", "duration": 3.5, "emotion": "excited"},
+                {"type": "stats", "label": "SPEED", "title": "${if (useBangla) "১০ গুণ দ্রুত রেন্ডার" else "Faster Creation"}", "highlight": "10x", "subtitle": "${if (useBangla) "সাধারণ এডিটরের চেয়ে ১০ গুণ দ্রুত কাজ করুন।" else "Create studio-grade promos ten times faster."}", "duration": 3.4, "emotion": "happy"},
+                {"type": "steps", "title": "${if (useBangla) "মাত্র ৩টি ধাপ" else "Just 3 Steps"}", "items": ["${if (useBangla) "আইডিয়া বা স্ক্রিনশট দিন" else "Share your topic"}", "${if (useBangla) "ভয়েস ও ক্যাপশন সিঙ্ক করুন" else "Sync voice & CC"}", "${if (useBangla) "এইচডি ভিডিও এক্সপোর্ট করুন" else "Export crisp MP4"}"], "subtitle": "${if (useBangla) "প্রথমে আইডিয়া দিন, তারপর ভয়েস সিঙ্ক করে এইচডি ভিডিও এক্সপোর্ট করুন।" else "Share your idea, sync the voiceover, and export a crisp HD video."}", "duration": 4.5, "emotion": "normal"},
+                {"type": "cta", "title": "${if (useBangla) "আজই তৈরি করুন" else "Start Creating Now"}", "highlight": "CREATE", "subtitle": "${if (useBangla) "আজই শুরু করুন আপনার প্রথম মোশন ভিডিও!" else "Build your first kinetic motion video today!"}", "duration": 3.2, "emotion": "excited"}
               ]
             }
             """.trimIndent())
+            appendLine("```")
         }
     }
 

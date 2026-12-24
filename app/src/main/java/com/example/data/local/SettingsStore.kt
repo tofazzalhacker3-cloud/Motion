@@ -12,8 +12,20 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "motionx_settings")
 
+enum class AppThemeMode(val id: String, val label: String) {
+    SYSTEM("system", "System"),
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark");
+
+    companion object {
+        fun fromId(raw: String?): AppThemeMode =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: SYSTEM
+    }
+}
+
 data class StudioSettings(
-    val darkTheme: Boolean = true,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val darkTheme: Boolean = false,
     val defaultSubtitles: Boolean = true,
     val defaultVoiceover: Boolean = true,
     val defaultRatio: AspectRatio = AspectRatio.RATIO_9_16,
@@ -22,6 +34,7 @@ data class StudioSettings(
 
 class SettingsStore(private val context: Context) {
     private object Keys {
+        val THEME_MODE = stringPreferencesKey("theme_mode")
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val DEFAULT_SUBTITLES = booleanPreferencesKey("default_subtitles")
         val DEFAULT_VOICEOVER = booleanPreferencesKey("default_voiceover")
@@ -30,8 +43,10 @@ class SettingsStore(private val context: Context) {
     }
 
     val settings: Flow<StudioSettings> = context.dataStore.data.map { prefs ->
+        val mode = AppThemeMode.fromId(prefs[Keys.THEME_MODE])
         StudioSettings(
-            darkTheme = prefs[Keys.DARK_THEME] ?: true,
+            themeMode = mode,
+            darkTheme = mode == AppThemeMode.DARK,
             defaultSubtitles = prefs[Keys.DEFAULT_SUBTITLES] ?: true,
             defaultVoiceover = prefs[Keys.DEFAULT_VOICEOVER] ?: true,
             defaultRatio = AspectRatio.fromString(prefs[Keys.DEFAULT_RATIO]),
@@ -39,8 +54,15 @@ class SettingsStore(private val context: Context) {
         )
     }
 
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        context.dataStore.edit {
+            it[Keys.THEME_MODE] = mode.id
+            it[Keys.DARK_THEME] = mode == AppThemeMode.DARK
+        }
+    }
+
     suspend fun setDarkTheme(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.DARK_THEME] = enabled }
+        setThemeMode(if (enabled) AppThemeMode.DARK else AppThemeMode.LIGHT)
     }
 
     suspend fun setDefaultSubtitles(enabled: Boolean) {

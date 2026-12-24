@@ -931,6 +931,7 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
     // SETTINGS UPDATES
     // -------------------------------------------------------------------------
 
+    fun setThemeMode(mode: com.example.data.local.AppThemeMode) = viewModelScope.launch { repo.setThemeMode(mode) }
     fun setDarkTheme(v: Boolean) = viewModelScope.launch { repo.setDarkTheme(v) }
     fun setDefaultSubtitles(v: Boolean) = viewModelScope.launch { repo.setDefaultSubtitles(v) }
     fun setDefaultVoiceover(v: Boolean) = viewModelScope.launch { repo.setDefaultVoiceover(v) }

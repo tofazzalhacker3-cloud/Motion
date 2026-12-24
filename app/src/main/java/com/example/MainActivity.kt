@@ -1,7 +1,9 @@
 package com.example
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -9,6 +11,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.local.AppThemeMode
 import com.example.ui.components.AnimatedMotionXSplash
 import com.example.ui.components.MotionXTopBar
 import com.example.ui.components.StudioDrawerContent
@@ -33,16 +37,37 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: MotionXViewModel = viewModel()
             val settings by vm.settings.collectAsState()
+            val systemDark = isSystemInDarkTheme()
+            val effectiveDark = when (settings.themeMode) {
+                AppThemeMode.SYSTEM -> systemDark
+                AppThemeMode.DARK -> true
+                AppThemeMode.LIGHT -> false
+            }
 
-            MotionXTheme(darkTheme = settings.darkTheme) {
-                MotionXAppRoot(vm = vm)
+            SideEffect {
+                enableEdgeToEdge(
+                    statusBarStyle = if (effectiveDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (effectiveDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
+            }
+
+            MotionXTheme(darkTheme = effectiveDark) {
+                MotionXAppRoot(vm = vm, effectiveDark = effectiveDark)
             }
         }
     }
 }
 
 @Composable
-fun MotionXAppRoot(vm: MotionXViewModel) {
+fun MotionXAppRoot(vm: MotionXViewModel, effectiveDark: Boolean) {
     val currentRoute by vm.currentRoute.collectAsState()
     val canGoBack by vm.canGoBack.collectAsState()
     val settings by vm.settings.collectAsState()
@@ -94,10 +119,12 @@ fun MotionXAppRoot(vm: MotionXViewModel) {
                     MotionXTopBar(
                         route = currentRoute,
                         canGoBack = canGoBack,
-                        darkTheme = settings.darkTheme,
+                        darkTheme = effectiveDark,
                         onBack = { vm.navigateBack() },
                         onOpenMenu = { scope.launch { drawerState.open() } },
-                        onToggleTheme = { vm.setDarkTheme(!settings.darkTheme) },
+                        onToggleTheme = {
+                            vm.setThemeMode(if (effectiveDark) AppThemeMode.LIGHT else AppThemeMode.DARK)
+                        },
                         onOpenGuide = { vm.navigateTo(StudioRoute.GUIDE) }
                     )
                 }
@@ -138,7 +165,8 @@ fun MotionXAppRoot(vm: MotionXViewModel) {
                             StudioRoute.GUIDE -> GuideScreen(onNavigate = { vm.navigateTo(it) })
                             StudioRoute.SETTINGS -> SettingsScreen(
                                 settings = settings,
-                                onSetDarkTheme = vm::setDarkTheme,
+                                effectiveDark = effectiveDark,
+                                onSetThemeMode = vm::setThemeMode,
                                 onSetDefaultSubtitles = vm::setDefaultSubtitles,
                                 onSetDefaultVoiceover = vm::setDefaultVoiceover,
                                 onSetDefaultRatio = vm::setDefaultRatio,

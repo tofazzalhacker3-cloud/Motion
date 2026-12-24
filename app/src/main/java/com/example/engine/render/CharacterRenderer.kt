@@ -201,38 +201,47 @@ internal object CharacterRenderer {
         val pose = when (action) {
             CharacterAction.DANCE -> resolveDancePose(danceStyle, t, seed)
             CharacterAction.WALK -> {
-                val sw = sin(t * 6.2f)
-                val knL = max(0f, -sw) * 0.55f
-                val knR = max(0f, sw) * 0.55f
+                val phase = t * 6.2f
+                val sw = sin(phase)
+                val cs = cos(phase)
+                val passL = max(0f, cs)
+                val passR = max(0f, -cs)
+                // Negative knee bends keep knees anatomically bending backward (-X when facing right)
+                val knL = -passL * 0.56f - max(0f, -sw) * 0.16f - 0.04f
+                val knR = -passR * 0.56f - max(0f, sw) * 0.16f - 0.04f
                 PoseRig(
-                    legL = (sw * 0.42f) to knL,
-                    legR = (-sw * 0.42f) to knR,
-                    armL = (-sw * 0.45f + gesture * 0.4f) to -0.35f,
-                    armR = (sw * 0.45f - gesture * 0.4f) to -0.25f,
-                    bob = -abs(sw) * 7f,
-                    lean = 0.05f
+                    legL = (sw * 0.44f) to knL,
+                    legR = (-sw * 0.44f) to knR,
+                    armL = (-sw * 0.42f + gesture * 0.35f) to (0.28f + max(0f, -sw) * 0.28f + abs(gesture) * 0.35f),
+                    armR = (sw * 0.42f - gesture * 0.35f) to (0.28f + max(0f, sw) * 0.28f + abs(gesture) * 0.35f),
+                    bob = -abs(cs) * 4.5f,
+                    lean = 0.045f
                 )
             }
             CharacterAction.RUN -> {
-                val sw = sin(t * 10.5f)
+                val phase = t * 10.5f
+                val sw = sin(phase)
+                val cs = cos(phase)
+                val passL = max(0f, cs)
+                val passR = max(0f, -cs)
                 PoseRig(
-                    legL = (sw * 0.72f) to max(0f, -sw) * 0.95f,
-                    legR = (-sw * 0.72f) to max(0f, sw) * 0.95f,
-                    armL = (-sw * 0.80f) to -1.10f,
-                    armR = (sw * 0.80f) to -1.10f,
-                    bob = -abs(sw) * 12f,
-                    lean = 0.14f,
-                    airLift = abs(cos(t * 10.5f)) * 10f
+                    legL = (sw * 0.72f) to (-passL * 0.85f - max(0f, -sw) * 0.35f - 0.12f),
+                    legR = (-sw * 0.72f) to (-passR * 0.85f - max(0f, sw) * 0.35f - 0.12f),
+                    armL = (-sw * 0.82f) to 1.05f,
+                    armR = (sw * 0.82f) to 1.05f,
+                    bob = -abs(cs) * 6f,
+                    lean = 0.15f,
+                    airLift = max(0f, abs(sw) - 0.35f) * 18f
                 )
             }
             CharacterAction.JUMP -> {
                 val jf = abs(sin(t * 5.2f))
                 PoseRig(
-                    legL = (0.18f * jf) to (-0.35f * jf),
-                    legR = (-0.18f * jf) to (0.35f * jf),
-                    armL = (2.05f * jf + 0.25f) to -0.3f,
-                    armR = (-2.05f * jf - 0.25f) to 0.3f,
-                    bob = -jf * 8f,
+                    legL = (0.20f * jf) to (-0.38f * jf - 0.04f),
+                    legR = (-0.12f * jf) to (-0.34f * jf - 0.04f),
+                    armL = (1.95f * jf + 0.22f) to 0.28f,
+                    armR = (1.75f * jf + 0.18f) to 0.32f,
+                    bob = -jf * 6f,
                     airLift = jf * 44f
                 )
             }
@@ -514,20 +523,20 @@ internal object CharacterRenderer {
                 }
             }
             CharacterAction.TALK -> PoseRig(
-                legL = 0.04f to -0.02f,
-                legR = -0.04f to 0.02f,
-                armL = (0.18f + gesture * 0.85f) to (-0.28f - abs(gesture) * 1.15f),
-                armR = (-0.18f - gesture * 0.95f) to (0.28f + abs(gesture) * 1.05f),
-                bob = br + abs(gesture) * -2f,
+                legL = 0.07f to -0.05f,
+                legR = -0.05f to -0.04f,
+                armL = (0.14f + gesture * 0.55f) to (0.38f + abs(gesture) * 0.95f),
+                armR = (0.06f - gesture * 0.65f) to (0.48f + abs(gesture) * 1.12f),
+                bob = br * 0.8f - abs(gesture) * 2.2f,
                 headTilt = sin(t * 3.8f) * 0.05f
             )
             CharacterAction.IDLE -> PoseRig(
-                legL = 0.04f to -0.02f,
-                legR = -0.04f to 0.02f,
-                armL = (0.15f + gesture * 0.55f) to (-0.22f - abs(gesture) * 0.8f),
-                armR = (-0.15f - gesture * 0.65f) to (0.22f + abs(gesture) * 0.8f),
-                bob = br,
-                headTilt = if (emotion == CharacterEmotion.SAD) 0.09f else 0f
+                legL = 0.07f to -0.05f,
+                legR = -0.05f to -0.04f,
+                armL = (0.10f + gesture * 0.35f) to (0.24f + abs(gesture) * 0.45f),
+                armR = (-0.06f - gesture * 0.35f) to (0.22f + abs(gesture) * 0.45f),
+                bob = br * 0.85f,
+                headTilt = if (emotion == CharacterEmotion.SAD) 0.09f else sin(t * 1.4f + seed) * 0.02f
             )
         }
         return pose
@@ -617,12 +626,16 @@ internal object CharacterRenderer {
             drawRR(canvas, 22f, seatY + 14f, 11f, (-seatY - 14f).coerceAtLeast(30f), 4f, shadeColor(chairCol, -0.12f), outCol, 2.2f)
         }
 
+        val isGrounded = pose.airLift <= 0.5f
+        val rootY = if (isGrounded) gShift else gShift + pose.bob
+        val torsoBreathY = if (isGrounded) pose.bob.coerceIn(-7f, 5f) else 0f
+
         canvas.save()
-        canvas.translate(0f, pose.bob + gShift)
+        canvas.translate(0f, rootY)
         canvas.rotate((pose.lean * 180f / PI).toFloat(), 0f, baseHipY)
 
         val hipY = baseHipY
-        val shY = hipY - torsoH
+        val shY = hipY - torsoH + torsoBreathY
         val hipL = Pt(-15f * build, hipY)
         val hipR = Pt(15f * build, hipY)
         val knL = joint(hipL.x, hipL.y, pose.legL.first, upperLen)
@@ -662,12 +675,16 @@ internal object CharacterRenderer {
         // Left leg
         drawLimb(canvas, hipL.x, hipL.y, knL.x, knL.y, 28f * build, 23f * build, shadeColor(legUpperCol, -0.06f), outCol, outW)
         drawLimb(canvas, knL.x, knL.y, ankL.x, ankL.y, 22f * build, 17f * build, shadeColor(legLowerCol, -0.05f), outCol, outW)
-        drawShoe(canvas, ankL, shoeCol, outCol, build)
+        drawShoe(canvas, ankL, shoeCol, outCol, build, pose.legL.first + pose.legL.second)
 
         // Right leg
         drawLimb(canvas, hipR.x, hipR.y, knR.x, knR.y, 28f * build, 23f * build, legUpperCol, outCol, outW)
         drawLimb(canvas, knR.x, knR.y, ankR.x, ankR.y, 22f * build, 17f * build, legLowerCol, outCol, outW)
-        drawShoe(canvas, ankR, shoeCol, outCol, build)
+        drawShoe(canvas, ankR, shoeCol, outCol, build, pose.legR.first + pose.legR.second)
+
+        // Dynamic fabric sway/spread tied to stride leg angles so skirts/lungis follow walking legs naturally
+        val strideSpread = abs(pose.legL.first - pose.legR.first) * 44f
+        val strideMid = (pose.legL.first + pose.legR.first) * 0.5f * 26f
 
         // 3. LOWER GARMENTS (Lungi, Saree Skirt, Frock, Salwar Pleats)
         when {
@@ -676,18 +693,34 @@ internal object CharacterRenderer {
                 val lx = -32f * build
                 val lw = 64f * build
                 val lh = 138f
-                drawRR(canvas, lx, hipY - 8f, lw, lh, 10f, lungiCol, outCol, outW)
-                // Woven Check Pattern on Lungi
-                drawWovenCheck(canvas, lx + 4f, hipY, lw - 8f, lh - 14f, shadeColor(lungiCol, -0.18f), secondary)
+                val swayExtra = strideSpread * 0.65f
+                val lungiPath = Path().apply {
+                    moveTo(lx, hipY - 8f)
+                    lineTo(lx + lw, hipY - 8f)
+                    lineTo(lx + lw + swayExtra + strideMid, hipY - 8f + lh)
+                    lineTo(lx - swayExtra + strideMid, hipY - 8f + lh)
+                    close()
+                }
+                fillPaint.color = lungiCol
+                canvas.drawPath(lungiPath, fillPaint)
+                strokePaint.color = outCol
+                strokePaint.strokeWidth = outW
+                canvas.drawPath(lungiPath, strokePaint)
+                // Woven Check Pattern clipped cleanly inside swaying lungi path
+                canvas.save()
+                canvas.clipPath(lungiPath)
+                drawWovenCheck(canvas, lx - swayExtra - abs(strideMid) - 8f, hipY, lw + swayExtra * 2f + abs(strideMid) * 2f + 16f, lh, shadeColor(lungiCol, -0.18f), secondary)
+                canvas.restore()
                 drawRR(canvas, lx - 2f, hipY - 12f, lw + 4f, 16f, 6f, shadeColor(lungiCol, -0.14f), outCol, 2.2f)
             }
             outfit == OutfitKind.SAREE -> {
                 val skirtW = 34f * build
+                val swayExtra = strideSpread * 0.75f
                 val skirtPath = Path().apply {
                     moveTo(-skirtW, hipY - 6f)
                     lineTo(skirtW, hipY - 6f)
-                    lineTo(skirtW + 12f, hipY + 158f)
-                    lineTo(-skirtW - 10f, hipY + 158f)
+                    lineTo(skirtW + 12f + swayExtra + strideMid, hipY + 158f)
+                    lineTo(-skirtW - 10f - swayExtra + strideMid, hipY + 158f)
                     close()
                 }
                 fillPaint.color = shirt
@@ -695,19 +728,20 @@ internal object CharacterRenderer {
                 strokePaint.color = outCol
                 strokePaint.strokeWidth = outW
                 canvas.drawPath(skirtPath, strokePaint)
-                // Saree gold border & pleats
-                drawLine(canvas, -skirtW - 8f, hipY + 148f, skirtW + 10f, hipY + 148f, secondary, 7f)
-                drawLine(canvas, -8f, hipY + 8f, -12f, hipY + 145f, shadeColor(shirt, -0.18f), 2.5f)
-                drawLine(canvas, 6f, hipY + 8f, 4f, hipY + 145f, shadeColor(shirt, -0.18f), 2.5f)
+                // Saree gold border & pleats follow hem sway
+                drawLine(canvas, -skirtW - 8f - swayExtra + strideMid, hipY + 148f, skirtW + 10f + swayExtra + strideMid, hipY + 148f, secondary, 7f)
+                drawLine(canvas, -8f, hipY + 8f, -12f + strideMid * 0.8f, hipY + 145f, shadeColor(shirt, -0.18f), 2.5f)
+                drawLine(canvas, 6f, hipY + 8f, 4f + strideMid * 0.8f, hipY + 145f, shadeColor(shirt, -0.18f), 2.5f)
             }
             outfit == OutfitKind.FROCK || outfit == OutfitKind.DRESS -> {
                 val skirtW = 28f * build
                 val skirtH = if (outfit == OutfitKind.FROCK) 92f else 128f
+                val swayExtra = strideSpread * 0.80f
                 val path = Path().apply {
                     moveTo(-skirtW, hipY - 4f)
                     lineTo(skirtW, hipY - 4f)
-                    lineTo(skirtW + 22f, hipY + skirtH)
-                    lineTo(-skirtW - 22f, hipY + skirtH)
+                    lineTo(skirtW + 22f + swayExtra + strideMid, hipY + skirtH)
+                    lineTo(-skirtW - 22f - swayExtra + strideMid, hipY + skirtH)
                     close()
                 }
                 fillPaint.color = shirt
@@ -718,7 +752,7 @@ internal object CharacterRenderer {
                 if (rig.pattern == ClothingPattern.DOTS) {
                     for (dx in -28..28 step 18) {
                         for (dy in 24..skirtH.toInt() - 18 step 24) {
-                            drawCirc(canvas, dx.toFloat(), hipY + dy, 4.5f, withAlpha(secondary, 0.85f))
+                            drawCirc(canvas, dx.toFloat() + strideMid * (dy / skirtH), hipY + dy, 4.5f, withAlpha(secondary, 0.85f))
                         }
                     }
                 }
@@ -906,13 +940,25 @@ internal object CharacterRenderer {
         canvas.restore()
     }
 
-    private fun drawShoe(canvas: Canvas, ankle: Pt, shoeCol: Int, outCol: Int, build: Float) {
+    private fun drawShoe(
+        canvas: Canvas,
+        ankle: Pt,
+        shoeCol: Int,
+        outCol: Int,
+        build: Float,
+        shinAngleRad: Float = 0f
+    ) {
         val w = 38f * build
         val sx = ankle.x - 10f * build
         val sy = ankle.y - 2f
+        // Pitch shoe subtly with shin swing angle so heel-strike & toe-off look grounded and lifelike
+        val pitchDeg = ((-shinAngleRad * 180f / PI).toFloat() * 0.42f).coerceIn(-18f, 18f)
+        canvas.save()
+        canvas.rotate(pitchDeg, ankle.x, ankle.y + 4f)
         drawRR(canvas, sx, sy, w, 17f, 8f, shoeCol, outCol, 2.4f)
         // White shoe sole
         drawRR(canvas, sx + 1f, sy + 12f, w - 2f, 5f, 3f, Color.rgb(241, 245, 249))
+        canvas.restore()
     }
 
     private fun drawWovenCheck(canvas: Canvas, x: Float, y: Float, w: Float, h: Float, darkCol: Int, lightCol: Int) {

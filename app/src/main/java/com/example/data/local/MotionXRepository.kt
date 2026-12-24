@@ -82,6 +82,7 @@ class MotionXRepository(
 
     suspend fun deleteCustomCharacter(id: String) = dao.deleteCharacter(id)
 
+    suspend fun setThemeMode(mode: AppThemeMode) = settingsStore.setThemeMode(mode)
     suspend fun setDarkTheme(enabled: Boolean) = settingsStore.setDarkTheme(enabled)
     suspend fun setDefaultSubtitles(enabled: Boolean) = settingsStore.setDefaultSubtitles(enabled)
     suspend fun setDefaultVoiceover(enabled: Boolean) = settingsStore.setDefaultVoiceover(enabled)

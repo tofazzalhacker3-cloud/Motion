@@ -588,4 +588,108 @@ class MotionXEngineTest {
         }
         bmp.recycle()
     }
+
+    @Test
+    fun durationPlan_andMarkdownJsonPrompts_andBanglaScreenshotProtocol() {
+        val p30 = StoryAndJsonEngine.computeDurationPlan(0.5f, VideoMode.TEXT_MOTION)
+        val p1 = StoryAndJsonEngine.computeDurationPlan(1.0f, VideoMode.TEXT_MOTION)
+        val p5 = StoryAndJsonEngine.computeDurationPlan(5.0f, VideoMode.CARTOON_2D)
+        val p10 = StoryAndJsonEngine.computeDurationPlan(10.0f, VideoMode.TEXT_MOTION)
+
+        assertEquals(30, p30.totalSeconds)
+        assertEquals(60, p1.totalSeconds)
+        assertEquals(300, p5.totalSeconds)
+        assertEquals(600, p10.totalSeconds)
+        assertTrue(p30.sceneCountMin < p1.sceneCountMin)
+        assertTrue(p1.sceneCountMax < p10.sceneCountMax)
+        assertTrue(p10.approxWords > p1.approxWords * 8)
+
+        val cartoonPrompt = StoryAndJsonEngine.buildCartoonAiPrompt("Village Honesty", AspectRatio.RATIO_9_16, fullDetails = true, durationMinutes = 3.0f)
+        assertTrue(cartoonPrompt.contains("```json"))
+        assertTrue(cartoonPrompt.contains("180 seconds"))
+        assertTrue(cartoonPrompt.contains("targetDurationSec"))
+
+        val textMotionPrompt = StoryAndJsonEngine.buildTextMotionAiPrompt("My Expense Tracker App Promo", TextMotionTheme.BLACK_YELLOW, AspectRatio.RATIO_9_16, durationMinutes = 2.0f)
+        assertTrue(textMotionPrompt.contains("```json"))
+        assertTrue(textMotionPrompt.contains("স্ক্রিনশট"))
+        assertTrue(textMotionPrompt.contains("120 seconds"))
+        assertTrue(textMotionPrompt.contains("targetDurationSec"))
+    }
+
+    @Test
+    fun parseFencedMarkdownJson_andRenderAll14KineticBlocksAndWalkRunPoses() {
+        val fenced = """
+            Here is your motion video JSON:
+            ```json
+            {
+              "theme": "blackyellow",
+              "ratio": "9:16",
+              "targetDurationSec": 56,
+              "scenes": [
+                {"type": "hook", "label": "INTRO", "title": "Build Smarter Videos Fast", "highlight": "Smarter", "subtitle": "Build smarter videos fast with kinetic motion.", "duration": 4.0},
+                {"type": "problem", "title": "Slow Manual Editing Wastes Hours", "highlight": "3x slower", "subtitle": "Manual editing wastes hours every week.", "duration": 4.0},
+                {"type": "solution", "title": "One Prompt Builds Every Scene", "highlight": "10x faster", "subtitle": "One prompt builds every scene cleanly.", "duration": 4.0},
+                {"type": "stats", "title": "Viewer Retention Boost", "highlight": "94%", "subtitle": "Retention rises to ninety four percent.", "duration": 4.0},
+                {"type": "bars", "title": "Performance Breakdown", "items": ["Speed 96%", "Clarity 92%", "Design 98%"], "subtitle": "Speed, clarity, and design hit top scores.", "duration": 4.0},
+                {"type": "steps", "title": "Three Quick Steps", "items": ["Copy Prompt", "Paste JSON", "Export MP4"], "subtitle": "Copy prompt, paste JSON, and export MP4.", "duration": 4.0},
+                {"type": "list", "title": "Included Features", "items": ["Kinetic Type", "Auto Sync", "Bangla CC"], "subtitle": "Includes kinetic type, auto sync, and Bangla captions.", "duration": 4.0},
+                {"type": "grid", "title": "Built For Creators", "items": ["Reels", "Shorts", "Explainers", "Promos"], "subtitle": "Made for reels, shorts, explainers, and promos.", "duration": 4.0},
+                {"type": "book", "title": "Clarity multiplies attention.", "highlight": "MotionX Studio", "subtitle": "Clarity multiplies attention.", "duration": 4.0},
+                {"type": "toggle", "title": "Old Way / New Way", "highlight": "Instant Pro Motion", "subtitle": "Switch from the old way to the new way.", "duration": 4.0},
+                {"type": "question", "title": "Ready To Launch Your App?", "highlight": "Ask yourself", "subtitle": "Are you ready to launch your app?", "duration": 4.0},
+                {"type": "yellowbox", "title": "Stand Out On Every Feed", "highlight": "VIRAL", "subtitle": "Stand out on every feed today.", "duration": 4.0},
+                {"type": "stick", "title": "Grow Deep Roots First", "iconHint": "roots", "subtitle": "Grow deep roots before chasing speed.", "duration": 4.0},
+                {"type": "cta", "title": "Try MotionX Now", "highlight": "START FREE", "subtitle": "Try MotionX right now.", "duration": 4.0}
+              ]
+            }
+            ```
+        """.trimIndent()
+
+        val project = StoryAndJsonEngine.parseJsonToProject(fenced)
+        assertEquals(VideoMode.TEXT_MOTION, project.mode)
+        assertEquals(14, project.textMotionScenes.size)
+
+        val bmp = android.graphics.Bitmap.createBitmap(720, 1280, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        // Render every block at enter (0.4s), mid (1.8s), and settle (3.2s)
+        for (i in 0 until 14) {
+            val baseT = i * 4.0f
+            MotionXRenderer.drawFrame(canvas, 720, 1280, project, baseT + 0.4f)
+            MotionXRenderer.drawFrame(canvas, 720, 1280, project, baseT + 1.8f)
+            MotionXRenderer.drawFrame(canvas, 720, 1280, project, baseT + 3.2f)
+        }
+
+        // Also smoke-test fixed 2D character poses (WALK/RUN/IDLE/TALK/JUMP/SIT) across frames with lungi & saree
+        val poseActions = listOf(
+            CharacterAction.WALK,
+            CharacterAction.RUN,
+            CharacterAction.IDLE,
+            CharacterAction.TALK,
+            CharacterAction.JUMP,
+            CharacterAction.SIT
+        )
+        for (act in poseActions) {
+            val charDoc = ProjectDocument(
+                title = "Kinematics",
+                mode = VideoMode.CARTOON_2D,
+                cartoonScenes = listOf(
+                    CartoonScene(
+                        speaker = "Rafi",
+                        text = "Testing smooth pose $act.",
+                        bgId = "village",
+                        durationSec = 4.0f,
+                        actors = listOf(
+                            ActorSpec("rafi", "Rafi", 0.30f, action = act),
+                            ActorSpec("mother", "Mother", 0.56f, action = act, facingLeft = true),
+                            ActorSpec("grandpa", "Grandpa", 0.78f, action = act, facingLeft = true)
+                        )
+                    )
+                )
+            )
+            listOf(0.15f, 0.55f, 1.05f, 1.75f).forEach { t ->
+                MotionXRenderer.drawFrame(canvas, 720, 1280, charDoc, t)
+            }
+        }
+        bmp.recycle()
+    }
 }

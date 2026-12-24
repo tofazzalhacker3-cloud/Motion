@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.MotionXCatalog
+import com.example.data.local.AppThemeMode
 import com.example.data.local.StudioSettings
 import com.example.model.AspectRatio
 import com.example.model.ProjectDocument
@@ -91,17 +92,6 @@ fun HomeDashboardScreen(
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        color = StudioGold.copy(alpha = 0.20f),
-                        shape = RoundedCornerShape(99.dp)
-                    ) {
-                        Text(
-                            text = "Native Kotlin 2D & Kinetic Engine • No Lag",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StudioGold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
                     Text(
                         text = "Turn Any Story, Script, Audio or JSON into MP4 Video",
                         style = MaterialTheme.typography.headlineSmall,
@@ -544,7 +534,8 @@ fun GuideScreen(
 @Composable
 fun SettingsScreen(
     settings: StudioSettings,
-    onSetDarkTheme: (Boolean) -> Unit,
+    effectiveDark: Boolean,
+    onSetThemeMode: (AppThemeMode) -> Unit,
     onSetDefaultSubtitles: (Boolean) -> Unit,
     onSetDefaultVoiceover: (Boolean) -> Unit,
     onSetDefaultRatio: (AspectRatio) -> Unit,
@@ -561,12 +552,44 @@ fun SettingsScreen(
         item {
             StudioCard {
                 Text("Appearance & Defaults", style = MaterialTheme.typography.titleMedium)
-                SettingSwitchRow(
-                    title = "Dark Studio Theme",
-                    subtitle = "Midnight indigo studio palette",
-                    checked = settings.darkTheme,
-                    onCheckedChange = onSetDarkTheme
-                )
+                val themeHint = when (settings.themeMode) {
+                    AppThemeMode.SYSTEM -> "Auto-detected from device (${if (effectiveDark) "Dark" else "Light"})"
+                    AppThemeMode.LIGHT -> "Always use Daylight light theme"
+                    AppThemeMode.DARK -> "Always use Midnight dark theme"
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("App Theme", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                    Text(themeHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AppThemeMode.entries.forEach { mode ->
+                            val selected = settings.themeMode == mode
+                            val icon = when (mode) {
+                                AppThemeMode.SYSTEM -> Icons.Outlined.SettingsBrightness
+                                AppThemeMode.LIGHT -> Icons.Outlined.LightMode
+                                AppThemeMode.DARK -> Icons.Outlined.DarkMode
+                            }
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSetThemeMode(mode) },
+                                label = { Text(mode.label, maxLines = 1) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("theme_mode_${mode.id}")
+                            )
+                        }
+                    }
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingSwitchRow(
                     title = "Subtitles Enabled by Default",
