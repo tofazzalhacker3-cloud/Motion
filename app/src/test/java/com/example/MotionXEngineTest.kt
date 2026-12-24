@@ -692,4 +692,53 @@ class MotionXEngineTest {
         }
         bmp.recycle()
     }
+
+    @Test
+    fun buildAudioToVideo_textMotionMode_syncsExactDurationsAndBlocks() {
+        val engine = AudioStudioEngine(org.robolectric.RuntimeEnvironment.getApplication())
+        val analysis = AudioAnalysisResult(
+            durationSec = 12.0f,
+            sampleRate = 44100,
+            peaks = List(120) { 0.45f },
+            utterances = listOf(
+                UtteranceSegment(0.2f, 3.6f, 140f, 0),
+                UtteranceSegment(4.2f, 7.6f, 145f, 0),
+                UtteranceSegment(8.4f, 11.8f, 140f, 0)
+            ),
+            rmsEnvelope = List(240) { 0.45f },
+            envelopeStepSec = 0.05f
+        )
+
+        val transcript = """
+            Stop wasting hours editing by hand.
+            Our kinetic engine boosts retention by 94%!
+            Ready to launch your next viral video?
+        """.trimIndent()
+
+        val tmxProj = engine.buildAudioToVideoProject(
+            title = "Motion Promo",
+            transcript = transcript,
+            wavPath = "/tmp/promo.wav",
+            wavName = "promo.wav",
+            analysis = analysis,
+            ratio = AspectRatio.RATIO_9_16,
+            mode = VideoMode.TEXT_MOTION,
+            textMotionTheme = TextMotionTheme.NEON_RETRO
+        )
+
+        assertEquals(VideoMode.TEXT_MOTION, tmxProj.mode)
+        assertEquals(TextMotionTheme.NEON_RETRO, tmxProj.textMotionTheme)
+        assertEquals(3, tmxProj.textMotionScenes.size)
+        assertEquals(12.0f, tmxProj.totalDurationSec, 0.05f)
+        assertEquals(TextMotionBlockType.HOOK, tmxProj.textMotionScenes[0].type)
+        assertEquals(TextMotionBlockType.STATS, tmxProj.textMotionScenes[1].type)
+        assertEquals("94%", tmxProj.textMotionScenes[1].highlight)
+        assertEquals(TextMotionBlockType.CTA, tmxProj.textMotionScenes[2].type)
+        assertEquals("/tmp/promo.wav", tmxProj.audioPath)
+
+        // Also verify alignExistingProjectToAudio matches TEXT_MOTION scenes with zero drift
+        val aligned = engine.alignExistingProjectToAudio(tmxProj, "/tmp/promo.wav", "promo.wav", analysis)
+        assertEquals(12.0f, aligned.totalDurationSec, 0.05f)
+        assertEquals(3, aligned.textMotionScenes.size)
+    }
 }

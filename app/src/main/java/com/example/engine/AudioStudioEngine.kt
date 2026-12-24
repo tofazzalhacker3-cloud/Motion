@@ -1088,10 +1088,74 @@ class AudioStudioEngine(private val context: Context) {
         wavPath: String,
         wavName: String,
         analysis: AudioAnalysisResult,
-        ratio: AspectRatio
+        ratio: AspectRatio,
+        mode: VideoMode = VideoMode.CARTOON_2D,
+        textMotionTheme: TextMotionTheme = TextMotionTheme.BLACK_YELLOW
     ): ProjectDocument {
         val rawLines = StoryAndJsonEngine.splitSmartLines(transcript)
         val totalDur = analysis.durationSec.coerceAtLeast(1.0f)
+
+        if (mode == VideoMode.TEXT_MOTION) {
+            val utterances = analysis.utterances.ifEmpty { listOf(UtteranceSegment(0f, totalDur, 140f, 0)) }
+            val useTranscript = rawLines.isNotEmpty()
+            val effectiveLines = if (useTranscript) rawLines else utterances.map { "" }
+            val boundaries = computeExactBoundaries(effectiveLines, analysis)
+            val rotation = listOf(
+                TextMotionBlockType.HOOK,
+                TextMotionBlockType.PROBLEM,
+                TextMotionBlockType.SOLUTION,
+                TextMotionBlockType.YELLOW_BOX,
+                TextMotionBlockType.QUESTION,
+                TextMotionBlockType.BOOK,
+                TextMotionBlockType.STICK,
+                TextMotionBlockType.STATS
+            )
+            val tmScenes = effectiveLines.mapIndexed { idx, rawLine ->
+                val segDur = (boundaries[idx + 1] - boundaries[idx]).coerceAtLeast(0.4f)
+                val stripped = StoryAndJsonEngine.stripListPrefix(rawLine)
+                val colon = stripped.indexOf(':')
+                val spoken = when {
+                    !useTranscript -> "Voicebeat ${idx + 1}"
+                    colon in 1..25 && !stripped.substring(0, colon).trim().all { it.isDigit() } ->
+                        stripped.substring(colon + 1).trim()
+                    else -> stripped.trim()
+                }
+                val words = spoken.split(Regex("\\s+")).filter { it.isNotBlank() }
+                val shortTitle = if (words.size > 6) words.take(6).joinToString(" ") else spoken
+                val hl = Regex("(\\d+%?|\\d+x|\\$\\d[\\d,]*|৳\\d[\\d,]*)").find(spoken)?.value
+                    ?: words.maxByOrNull { it.length }?.trim(',', '.', '!', '?', ':').orEmpty()
+                val emo = if (useTranscript) {
+                    StoryAndJsonEngine.detectEmotionExtreme(spoken, "", null, idx, effectiveLines.size)
+                } else CharacterEmotion.NORMAL
+                val type = when {
+                    idx == 0 -> TextMotionBlockType.HOOK
+                    idx == effectiveLines.lastIndex && effectiveLines.size >= 3 -> TextMotionBlockType.CTA
+                    spoken.contains("?") -> TextMotionBlockType.QUESTION
+                    Regex("\\d+%").containsMatchIn(spoken) -> TextMotionBlockType.STATS
+                    else -> rotation[idx % rotation.size]
+                }
+                TextMotionScene(
+                    type = type,
+                    label = if (idx == 0) "INTRO" else if (idx == effectiveLines.lastIndex) "NEXT" else "",
+                    title = shortTitle,
+                    highlight = hl,
+                    subtitle = if (useTranscript) spoken else "",
+                    emotion = emo,
+                    durationSec = segDur
+                )
+            }
+            return ProjectDocument(
+                title = title.ifBlank { wavName.substringBeforeLast('.') },
+                mode = VideoMode.TEXT_MOTION,
+                aspectRatio = ratio,
+                textMotionTheme = textMotionTheme,
+                textMotionScenes = tmScenes,
+                audioPath = wavPath,
+                audioName = wavName,
+                audioOffsetSec = 0f,
+                voiceoverSpeed = 0.84f
+            )
+        }
 
         val clusterActors = listOf(
             MotionXCatalog.characters.first { it.id == "rafi" },

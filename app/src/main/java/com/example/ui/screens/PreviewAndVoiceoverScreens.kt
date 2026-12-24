@@ -35,10 +35,14 @@ import com.example.engine.MotionXRenderer
 import com.example.engine.StoryAndJsonEngine
 import com.example.model.*
 import com.example.ui.components.AccentPrimaryButton
+import com.example.ui.components.AudioVoiceStudioAccordion
+import com.example.ui.components.ExportShareAccordion
 import com.example.ui.components.MotionXCanvasStage
 import com.example.ui.components.RatioSelectorRow
 import com.example.ui.components.StudioCard
 import com.example.ui.components.StudioSlider
+import com.example.ui.components.TextMotionSceneEditorAccordion
+import com.example.ui.components.VoiceoverScriptAccordion
 import com.example.ui.components.WaveformVisualizer
 import com.example.viewmodel.MotionXViewModel
 import com.example.viewmodel.StudioRoute
@@ -66,19 +70,7 @@ fun PreviewStudioScreen(
 
     var openSection by remember { mutableStateOf("export") }
     var selectedQuality by remember { mutableStateOf(ExportQuality.STANDARD) }
-
-    val audioPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) vm.importAudioUri(uri)
-    }
-
-    val micPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) vm.startVoiceRecording()
-        else vm.showToast("Microphone permission is needed for recording")
-    }
+    @Suppress("UNUSED_VARIABLE") val unusedCtx = context
 
     val sceneBoundaries = remember(project) {
         val total = project.totalDurationSec.coerceAtLeast(1f)
@@ -178,285 +170,44 @@ fun PreviewStudioScreen(
 
         // 1. EXPORT MP4 & SHARE ACCORDION
         item {
-            AccordionCard(
-                title = "Export MP4 Video & Share",
-                subtitle = "Native H.264 MP4 + AAC Voiceover • PNG • SRT • JSON",
-                icon = Icons.Filled.VideoFile,
+            ExportShareAccordion(
+                vm = vm,
+                project = project,
+                selectedQuality = selectedQuality,
+                onSelectQuality = { selectedQuality = it },
+                isExporting = isExporting,
+                exportProgress = exportProgress,
+                exportStatus = exportStatus,
+                lastMp4 = lastMp4,
                 expanded = openSection == "export",
                 onToggle = { openSection = if (openSection == "export") "" else "export" }
-            ) {
-                Text("Export Quality", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ExportQuality.entries.forEach { q ->
-                        FilterChip(
-                            selected = selectedQuality == q,
-                            onClick = { selectedQuality = q },
-                            label = { Text(q.label) },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        )
-                    }
-                }
-
-                if (isExporting) {
-                    LinearProgressIndicator(
-                        progress = { exportProgress.coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (exportStatus.isNotBlank()) {
-                    Text(exportStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
-
-                AccentPrimaryButton(
-                    text = if (isExporting) "Exporting MP4..." else "Export MP4 Video",
-                    icon = Icons.Filled.Download,
-                    enabled = !isExporting,
-                    onClick = { vm.exportMp4(selectedQuality) },
-                    testTag = "export_mp4_button"
-                )
-
-                lastMp4?.let { mp4 ->
-                    Button(
-                        onClick = { vm.shareFile(mp4, "video/mp4", project.title) },
-                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary)
-                    ) {
-                        Icon(Icons.Filled.Share, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Share Exported MP4")
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { vm.exportAndShareThumbnail() },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) { Text("Thumb", maxLines = 1, softWrap = false) }
-                    OutlinedButton(
-                        onClick = { vm.exportAndShareSrt() },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) { Text(".SRT", maxLines = 1, softWrap = false) }
-                    OutlinedButton(
-                        onClick = { vm.exportAndShareProjectJson() },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) { Text(".JSON", maxLines = 1, softWrap = false) }
-                }
-                OutlinedButton(
-                    onClick = { vm.saveCurrentProject() },
-                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Save Project to Device")
-                }
-            }
+            )
         }
 
         // 2. VOICEOVER SCRIPT (NO EXTRA TEXT + EMOTION WITH SLOWER)
         item {
-            AccordionCard(
-                title = "Voiceover Script (Emotion & Slower)",
-                subtitle = "Pure spoken text (no extra text) + Emotion-paced cues",
-                icon = Icons.Filled.RecordVoiceOver,
+            VoiceoverScriptAccordion(
+                vm = vm,
+                project = project,
+                isSynthesizing = isSynthesizing,
                 expanded = openSection == "script",
                 onToggle = { openSection = if (openSection == "script") "" else "script" }
-            ) {
-                val report = remember(project) { StoryAndJsonEngine.analyzeVoiceoverProject(project) }
-                val cleanScript = report.cleanScript
-                val emotionScript = report.emotionSlowerScript
-
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AssistChip(
-                        onClick = {},
-                        label = { Text("Lang: ${report.detectedLanguage.label}") },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    )
-                    AssistChip(
-                        onClick = {},
-                        label = { Text("Mood: ${report.dominantEmotion.label}") },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    )
-                }
-
-                Text(
-                    "Clean Voiceover (Zero Extra Text):",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    cleanScript.ifBlank { "No spoken lines yet." },
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                val timedScript = report.timedSyncScript
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        onClick = { vm.copyToClipboard("Clean Voiceover", cleanScript, "Copied pure voiceover script (no extra text)") },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) { Text("Clean", maxLines = 1, softWrap = false) }
-                    OutlinedButton(
-                        onClick = { vm.copyToClipboard("Emotion Slower Voiceover", emotionScript, "Copied emotion + slower script") },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) { Text("Emotion", maxLines = 1, softWrap = false) }
-                    OutlinedButton(
-                        onClick = { vm.copyToClipboard("Timed Sync Voiceover", timedScript, "Copied exact timestamp-matched voiceover script") },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) { Text("Timed", maxLines = 1, softWrap = false) }
-                }
-
-                Button(
-                    onClick = { vm.generateVoiceoverAudioFromScript() },
-                    enabled = !isSynthesizing,
-                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (isSynthesizing) "Synthesizing Voiceover..." else "Generate Slower Emotion Audio Track")
-                }
-
-                OutlinedButton(
-                    onClick = { vm.navigateTo(StudioRoute.VOICEOVER_SCRIPT) },
-                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text("Open Full Voiceover Script Studio")
-                }
-            }
+            )
         }
 
         // 3. AUDIO & VOICE STUDIO (NO MUSIC SYSTEM)
         item {
-            AccordionCard(
-                title = "Audio & Voice Studio",
-                subtitle = project.audioName ?: "Built-in emotion voiceover • Mic • File import",
-                icon = Icons.Filled.Mic,
+            AudioVoiceStudioAccordion(
+                vm = vm,
+                project = project,
+                playTime = playTime,
+                audioAnalysis = audioAnalysis,
+                sceneBoundaries = sceneBoundaries,
+                isRecording = isRecording,
+                isSynthesizing = isSynthesizing,
                 expanded = openSection == "audio",
                 onToggle = { openSection = if (openSection == "audio") "" else "audio" }
-            ) {
-                audioAnalysis?.let { analysis ->
-                    WaveformVisualizer(
-                        peaks = analysis.peaks,
-                        progressFraction = (playTime / project.totalDurationSec.coerceAtLeast(1f)).coerceIn(0f, 1f),
-                        sceneBoundariesFraction = sceneBoundaries
-                    )
-                    val totalMatch = kotlin.math.abs(project.totalDurationSec - analysis.durationSec) < 0.25f
-                    Text(
-                        text = if (totalMatch) {
-                            "Synced: ${project.audioName ?: "Voice"} • ${String.format("%.1fs", analysis.durationSec)} (${analysis.utterances.size} pauses)"
-                        } else {
-                            "Attached: ${project.audioName ?: "Voice"} (${String.format("%.1fs", analysis.durationSec)}) — tap Sync Exact"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            if (isRecording) vm.stopVoiceRecording()
-                            else {
-                                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                                if (granted) vm.startVoiceRecording() else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        },
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Icon(if (isRecording) Icons.Filled.Stop else Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isRecording) "Stop Rec" else "Record Mic")
-                    }
-                    OutlinedButton(
-                        onClick = { audioPicker.launch(arrayOf("audio/*")) },
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Icon(Icons.Outlined.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Import Audio")
-                    }
-                }
-
-                if (project.audioPath != null) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { vm.applyAudioEffect(normalize = true) },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) { Text("Normalize") }
-                        OutlinedButton(
-                            onClick = { vm.applyAudioEffect(noiseGate = true) },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) { Text("Clean Noise") }
-                        OutlinedButton(
-                            onClick = { vm.applyAudioEffect(trimSilence = true) },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) { Text("Trim Silence") }
-                        OutlinedButton(
-                            onClick = { vm.syncScenesToAudioDuration() },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) { Text("Sync Exact") }
-                        OutlinedButton(
-                            onClick = { vm.removeAttachedAudio() },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) { Text("Remove") }
-                    }
-
-                    Text("Audio Offset: ${String.format("%.1fs", project.audioOffsetSec)}", style = MaterialTheme.typography.labelMedium)
-                    StudioSlider(
-                        value = project.audioOffsetSec,
-                        onValueChange = { off -> vm.updateProject { it.copy(audioOffsetSec = off) } },
-                        valueRange = -3.0f..3.0f
-                    )
-                }
-
-                Text("Voice Tone Preset", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    VoiceTonePreset.entries.forEach { preset ->
-                        FilterChip(
-                            selected = project.voiceTonePreset == preset,
-                            onClick = { vm.updateProject { it.copy(voiceTonePreset = preset) } },
-                            label = { Text(preset.label) },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        )
-                    }
-                }
-
-                Text("Voiceover Speed (Slower = deeper emotion): ${String.format("%.2fx", project.voiceoverSpeed)}", style = MaterialTheme.typography.labelMedium)
-                StudioSlider(
-                    value = project.voiceoverSpeed,
-                    onValueChange = { spd -> vm.updateProject { it.copy(voiceoverSpeed = spd) } },
-                    valueRange = 0.60f..1.25f
-                )
-
-                Text("Voice Pitch: ${String.format("%.2f", project.voicePitch)}", style = MaterialTheme.typography.labelMedium)
-                StudioSlider(
-                    value = project.voicePitch,
-                    onValueChange = { p -> vm.updateProject { it.copy(voicePitch = p) } },
-                    valueRange = 0.70f..1.35f
-                )
-            }
+            )
         }
 
         // 4. SCENE EDITOR & UNDO
@@ -574,6 +325,16 @@ fun PreviewStudioScreen(
                         ) { Text("Delete Scene") }
                     }
                 }
+            }
+        } else if (project.mode == VideoMode.TEXT_MOTION && project.textMotionScenes.isNotEmpty()) {
+            item {
+                TextMotionSceneEditorAccordion(
+                    vm = vm,
+                    project = project,
+                    selectedIdx = selectedIdx,
+                    expanded = openSection == "edit",
+                    onToggle = { openSection = if (openSection == "edit") "" else "edit" }
+                )
             }
         }
 
@@ -782,6 +543,11 @@ fun VoiceoverScriptScreen(
                                 enabled = customRawText.isNotBlank(),
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("vo_convert_to_video")
                             ) { Text("Build 2D Video") }
+                            OutlinedButton(
+                                onClick = { vm.buildTextMotionFromVoiceoverText(customRawText) },
+                                enabled = customRawText.isNotBlank(),
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("vo_convert_to_tmx")
+                            ) { Text("Build Text Motion") }
                         }
                     }
                 }

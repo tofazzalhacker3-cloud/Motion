@@ -25,13 +25,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.MotionXCatalog
+import com.example.engine.ExportQuality
 import com.example.engine.StoryAndJsonEngine
 import com.example.model.*
 import com.example.ui.components.AccentPrimaryButton
+import com.example.ui.components.AudioVoiceStudioAccordion
+import com.example.ui.components.ExportShareAccordion
 import com.example.ui.components.MotionXCanvasStage
 import com.example.ui.components.RatioSelectorRow
 import com.example.ui.components.StudioCard
 import com.example.ui.components.StudioSlider
+import com.example.ui.components.TextMotionSceneEditorAccordion
+import com.example.ui.components.VoiceoverScriptAccordion
 import com.example.ui.components.WaveformVisualizer
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.viewmodel.MotionXViewModel
@@ -307,11 +312,23 @@ fun TextMotionStudioScreen(
     val project by vm.project.collectAsState()
     val isPlaying by vm.isPlaying.collectAsState()
     val playTime by vm.playTimeSec.collectAsState()
+    val playbackSpeed by vm.playbackSpeed.collectAsState()
+    val selectedIdx by vm.selectedSceneIdx.collectAsState()
     val customChars by vm.customCharacters.collectAsState()
+    val audioAnalysis by vm.audioAnalysis.collectAsState()
+    val audioAmplitude by vm.audioAmplitude.collectAsState()
+    val isRecording by vm.isRecording.collectAsState()
+    val isSynthesizing by vm.isSynthesizingVoice.collectAsState()
+    val isExporting by vm.isExporting.collectAsState()
+    val exportProgress by vm.exportProgress.collectAsState()
+    val exportStatus by vm.exportStatus.collectAsState()
+    val lastMp4 by vm.lastExportedMp4.collectAsState()
 
     var selectedTheme by remember { mutableStateOf(project.textMotionTheme) }
     var ratio by remember { mutableStateOf(project.aspectRatio) }
     var sceneDur by remember { mutableFloatStateOf(selectedTheme.defaultSceneSec) }
+    var openSection by remember { mutableStateOf("audio") }
+    var selectedQuality by remember { mutableStateOf(ExportQuality.STANDARD) }
     var scriptText by remember {
         mutableStateOf(
             if (project.mode == VideoMode.TEXT_MOTION && project.textMotionScenes.isNotEmpty()) {
@@ -321,6 +338,8 @@ fun TextMotionStudioScreen(
                         TextMotionBlockType.SOLUTION -> "+ ${sc.title}${if (sc.highlight.isNotBlank()) " | ${sc.highlight}" else ""}"
                         TextMotionBlockType.LIST -> "list: ${sc.title} | ${sc.items.joinToString(", ")}"
                         TextMotionBlockType.STEPS -> "steps: ${sc.title} | ${sc.items.joinToString(", ")}"
+                        TextMotionBlockType.GRID -> "grid: ${sc.title} | ${sc.items.joinToString(", ")}"
+                        TextMotionBlockType.BARS -> "bars: ${sc.title} | ${sc.items.joinToString(", ")}"
                         TextMotionBlockType.CTA -> "cta: ${sc.title} | ${sc.highlight}"
                         else -> "${if (sc.label.isNotBlank()) "[${sc.label}] " else ""}${sc.title}${if (sc.highlight.isNotBlank()) " | ${sc.highlight}" else ""}"
                     }
@@ -337,21 +356,33 @@ fun TextMotionStudioScreen(
         }
     }
 
+    val sceneBoundaries = remember(project) {
+        val total = project.totalDurationSec.coerceAtLeast(1f)
+        var acc = 0f
+        project.textMotionScenes.map { it.durationSec }.dropLast(1).map { d ->
+            acc += d
+            acc / total
+        }
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Live Motion Stage
         item {
             MotionXCanvasStage(
                 project = project,
                 timeSec = playTime,
-                customCharacters = customChars
+                customCharacters = customChars,
+                audioAmplitude = audioAmplitude
             )
         }
 
+        // Playback, Speed & Quick Jump Actions
         item {
             StudioCard {
                 Row(
@@ -377,27 +408,127 @@ fun TextMotionStudioScreen(
                     )
                 }
 
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Speed:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    listOf(0.5f, 0.85f, 1.0f, 1.5f, 2.0f).forEach { spd ->
+                        FilterChip(
+                            selected = kotlin.math.abs(playbackSpeed - spd) < 0.02f,
+                            onClick = { vm.setPlaybackSpeed(spd) },
+                            label = { Text("${spd}x") },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        )
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = { vm.navigateTo(StudioRoute.PREVIEW) },
+                        onClick = { openSection = "audio" },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Icon(Icons.Outlined.VideoFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Export MP4")
+                        Icon(Icons.Outlined.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Audio", maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
-                        onClick = { vm.navigateTo(StudioRoute.VOICEOVER_SCRIPT) },
+                        onClick = { openSection = "script" },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Icon(Icons.Outlined.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Voice Script")
+                        Icon(Icons.Outlined.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Script", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = { openSection = "export" },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Icon(Icons.Outlined.VideoFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Export", maxLines = 1, softWrap = false)
                     }
                 }
             }
         }
 
+        // Scene Strip Chips
+        if (project.textMotionScenes.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    project.textMotionScenes.forEachIndexed { idx, sc ->
+                        FilterChip(
+                            selected = idx == selectedIdx,
+                            onClick = { vm.jumpToScene(idx) },
+                            label = { Text("#${idx + 1} ${sc.type.id.uppercase()}", maxLines = 1) },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 1. AUDIO & VOICE STUDIO (Mic • Import Audio • AI TTS • Waveform • Effects • Sync Exact)
+        item {
+            AudioVoiceStudioAccordion(
+                vm = vm,
+                project = project,
+                playTime = playTime,
+                audioAnalysis = audioAnalysis,
+                sceneBoundaries = sceneBoundaries,
+                isRecording = isRecording,
+                isSynthesizing = isSynthesizing,
+                expanded = openSection == "audio",
+                onToggle = { openSection = if (openSection == "audio") "" else "audio" }
+            )
+        }
+
+        // 2. VOICEOVER SCRIPT (Clean / Emotion / Timed + TTS Track)
+        item {
+            VoiceoverScriptAccordion(
+                vm = vm,
+                project = project,
+                isSynthesizing = isSynthesizing,
+                expanded = openSection == "script",
+                onToggle = { openSection = if (openSection == "script") "" else "script" }
+            )
+        }
+
+        // 3. MOTION SCENE EDITOR (Edit active scene block, title, highlight, subtitle, emotion, duration)
+        item {
+            TextMotionSceneEditorAccordion(
+                vm = vm,
+                project = project,
+                selectedIdx = selectedIdx,
+                expanded = openSection == "edit",
+                onToggle = { openSection = if (openSection == "edit") "" else "edit" }
+            )
+        }
+
+        // 4. EXPORT MP4 & SHARE
+        item {
+            ExportShareAccordion(
+                vm = vm,
+                project = project,
+                selectedQuality = selectedQuality,
+                onSelectQuality = { selectedQuality = it },
+                isExporting = isExporting,
+                exportProgress = exportProgress,
+                exportStatus = exportStatus,
+                lastMp4 = lastMp4,
+                expanded = openSection == "export",
+                onToggle = { openSection = if (openSection == "export") "" else "export" }
+            )
+        }
+
+        // 5. THEME, RATIO & SUBTITLES
         item {
             StudioCard {
                 Text("Motion Theme (8 Styles)", style = MaterialTheme.typography.titleMedium)
@@ -427,12 +558,39 @@ fun TextMotionStudioScreen(
                     selected = ratio,
                     onSelect = {
                         ratio = it
-                        vm.applyTextMotionScript(selectedTheme.title, scriptText, selectedTheme, it, sceneDur)
+                        vm.updateProject { p -> p.copy(aspectRatio = it) }
                     }
                 )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Show Subtitles (CC)", style = MaterialTheme.typography.bodyLarge)
+                    Switch(
+                        checked = project.subtitleEnabled,
+                        onCheckedChange = { on -> vm.updateProject { it.copy(subtitleEnabled = on) } }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SubtitleStyle.entries.forEach { st ->
+                        FilterChip(
+                            selected = project.subtitleStyle == st,
+                            onClick = { vm.updateProject { it.copy(subtitleStyle = st) } },
+                            label = { Text(st.label) },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        )
+                    }
+                }
             }
         }
 
+        // 6. MOTION SCRIPT DSL
         item {
             StudioCard {
                 Text("Motion Script DSL (One Line = One Scene)", style = MaterialTheme.typography.titleMedium)
@@ -464,6 +622,14 @@ fun TextMotionStudioScreen(
                     },
                     testTag = "tmx_apply_button"
                 )
+                OutlinedButton(
+                    onClick = { vm.navigateTo(StudioRoute.AUDIO_TO_VIDEO) },
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Icon(Icons.Outlined.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open Audio-to-Video Auto Matcher")
+                }
             }
         }
     }
@@ -826,6 +992,8 @@ fun AudioToVideoScreen(
     var transcript by remember { mutableStateOf("") }
     var speakerCount by remember { mutableIntStateOf(0) }
     var ratio by remember { mutableStateOf(vm.settings.value.defaultRatio) }
+    var targetMode by remember { mutableStateOf(VideoMode.CARTOON_2D) }
+    var selectedTheme by remember { mutableStateOf(TextMotionTheme.BLACK_YELLOW) }
     var autoBuildOnUpload by remember { mutableStateOf(true) }
 
     val parsedLines = remember(transcript) {
@@ -856,7 +1024,9 @@ fun AudioToVideoScreen(
                 autoBuildIfTranscriptReady = autoBuildOnUpload,
                 title = title,
                 transcript = transcript,
-                ratio = ratio
+                ratio = ratio,
+                mode = targetMode,
+                textMotionTheme = selectedTheme
             )
         }
     }
@@ -1032,13 +1202,56 @@ fun AudioToVideoScreen(
                     }
                 }
 
+                Text("Video Style", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = targetMode == VideoMode.CARTOON_2D,
+                        onClick = { targetMode = VideoMode.CARTOON_2D },
+                        label = { Text("2D Cartoon") },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    )
+                    FilterChip(
+                        selected = targetMode == VideoMode.TEXT_MOTION,
+                        onClick = { targetMode = VideoMode.TEXT_MOTION },
+                        label = { Text("Kinetic Text Motion") },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    )
+                }
+
+                if (targetMode == VideoMode.TEXT_MOTION) {
+                    Text("Motion Theme", style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TextMotionTheme.entries.forEach { t ->
+                            FilterChip(
+                                selected = selectedTheme == t,
+                                onClick = { selectedTheme = t },
+                                label = { Text(t.title) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                            )
+                        }
+                    }
+                }
+
                 Text("Aspect Ratio", style = MaterialTheme.typography.titleSmall)
                 RatioSelectorRow(selected = ratio, onSelect = { ratio = it })
 
                 AccentPrimaryButton(
                     text = if (isAnalyzing) "Analyzing Audio..." else "Sync Subtitles & Create Video",
                     icon = Icons.Filled.GraphicEq,
-                    onClick = { vm.buildAudioToVideo(selectedAudioUri, title, transcript, speakerCount, ratio) },
+                    onClick = {
+                        vm.buildAudioToVideo(
+                            uri = selectedAudioUri,
+                            title = title,
+                            transcript = transcript,
+                            speakerCount = speakerCount,
+                            ratio = ratio,
+                            mode = targetMode,
+                            textMotionTheme = selectedTheme
+                        )
+                    },
                     testTag = "a2v_build_button"
                 )
             }

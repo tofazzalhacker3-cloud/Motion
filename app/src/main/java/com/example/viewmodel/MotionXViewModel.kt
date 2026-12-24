@@ -456,7 +456,8 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val s = settings.value
-        _project.value = _project.value.copy(
+        val cur = _project.value
+        val updated = cur.copy(
             title = title.ifBlank { theme.title },
             mode = VideoMode.TEXT_MOTION,
             aspectRatio = ratio,
@@ -466,6 +467,18 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
             textMotionTheme = theme,
             textMotionScenes = parsed
         )
+        val existingAnalysis = _audioAnalysis.value
+        val existingPath = cur.audioPath
+        _project.value = if (existingAnalysis != null && existingPath != null && File(existingPath).exists()) {
+            audioEngine.alignExistingProjectToAudio(
+                project = updated,
+                wavPath = existingPath,
+                wavName = cur.audioName ?: "Audio",
+                analysis = existingAnalysis
+            )
+        } else {
+            updated
+        }
         _playTimeSec.value = 0f
         _selectedSceneIdx.value = 0
     }
@@ -585,7 +598,9 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         autoBuildIfTranscriptReady: Boolean = false,
         title: String = "",
         transcript: String = "",
-        ratio: AspectRatio = AspectRatio.RATIO_9_16
+        ratio: AspectRatio = AspectRatio.RATIO_9_16,
+        mode: VideoMode = VideoMode.CARTOON_2D,
+        textMotionTheme: TextMotionTheme = TextMotionTheme.BLACK_YELLOW
     ) {
         viewModelScope.launch {
             _isAnalyzingAudio.value = true
@@ -602,7 +617,7 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
             _stagedAudioAnalysis.value = analysis
             _isAnalyzingAudio.value = false
             if (autoBuildIfTranscriptReady && transcript.isNotBlank()) {
-                buildAudioToVideo(null, title, transcript, speakerCount, ratio)
+                buildAudioToVideo(null, title, transcript, speakerCount, ratio, mode, textMotionTheme)
             } else {
                 showToast("Analyzed ${String.format("%.1fs", analysis.durationSec)} (${analysis.utterances.size} speech segments)")
             }
@@ -688,7 +703,15 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         showToast("Exact-synced ${synced.sceneCount} scenes to ${String.format("%.1fs", analysis.durationSec)} pauses")
     }
 
-    fun buildAudioToVideo(uri: Uri?, title: String, transcript: String, speakerCount: Int, ratio: AspectRatio) {
+    fun buildAudioToVideo(
+        uri: Uri?,
+        title: String,
+        transcript: String,
+        speakerCount: Int,
+        ratio: AspectRatio,
+        mode: VideoMode = VideoMode.CARTOON_2D,
+        textMotionTheme: TextMotionTheme = TextMotionTheme.BLACK_YELLOW
+    ) {
         viewModelScope.launch {
             _isAnalyzingAudio.value = true
             val staged = _stagedAudioFile.value?.takeIf { it.exists() }
@@ -725,7 +748,9 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
                 wavPath = wavFile.absolutePath,
                 wavName = displayName,
                 analysis = analysis,
-                ratio = ratio
+                ratio = ratio,
+                mode = mode,
+                textMotionTheme = textMotionTheme
             )
             _project.value = newProj
             _playTimeSec.value = 0f
@@ -733,7 +758,7 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
             updateLiveAudioAmp(newProj, 0f)
             _isAnalyzingAudio.value = false
             showToast("Auto-matched ${newProj.sceneCount} scenes to ${String.format("%.1fs", analysis.durationSec)}")
-            navigateTo(StudioRoute.PREVIEW)
+            navigateTo(if (mode == VideoMode.TEXT_MOTION) StudioRoute.TEXT_MOTION else StudioRoute.PREVIEW)
             play()
         }
     }
@@ -790,6 +815,19 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
                 showToast("Could not synthesize audio for this script")
             }
         }
+    }
+
+    fun buildTextMotionFromVoiceoverText(rawText: String) {
+        if (rawText.isBlank()) {
+            showToast("Enter or paste script text first")
+            return
+        }
+        val theme = _project.value.textMotionTheme
+        val ratio = _project.value.aspectRatio
+        applyTextMotionScript("Voiceover Motion", rawText, theme, ratio, theme.defaultSceneSec)
+        showToast("Built Kinetic Text Motion from voiceover script")
+        navigateTo(StudioRoute.TEXT_MOTION)
+        play()
     }
 
     fun buildVideoFromVoiceoverText(rawText: String) {
