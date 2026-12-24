@@ -6,6 +6,11 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -26,6 +31,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.engine.ExportQuality
+import com.example.engine.SfxTag
+import com.example.engine.SoundEffectsEngine
 import com.example.engine.StoryAndJsonEngine
 import com.example.model.*
 import com.example.viewmodel.MotionXViewModel
@@ -75,12 +82,19 @@ fun StudioAccordionCard(
                     contentDescription = if (expanded) "Collapse" else "Expand"
                 )
             }
-            AnimatedVisibility(visible = expanded) {
-                Column(
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    content = content
-                )
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(com.example.ui.theme.StudioMotion.STANDARD_MS, easing = com.example.ui.theme.StudioMotion.CrispEasing)) + fadeIn(tween(com.example.ui.theme.StudioMotion.FAST_MS)),
+                exit = shrinkVertically(tween(com.example.ui.theme.StudioMotion.FAST_MS, easing = com.example.ui.theme.StudioMotion.CrispEasing)) + fadeOut(tween(com.example.ui.theme.StudioMotion.FAST_MS))
+            ) {
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        content = content
+                    )
+                }
             }
         }
     }
@@ -101,7 +115,7 @@ fun ExportShareAccordion(
 ) {
     StudioAccordionCard(
         title = "Export MP4 Video & Share",
-        subtitle = "Native H.264 MP4 + AAC Voiceover • PNG • SRT • JSON",
+        subtitle = "Native H.264 MP4 + Voiceover & SFX • PNG • SRT • JSON",
         icon = Icons.Filled.VideoFile,
         expanded = expanded,
         onToggle = onToggle,
@@ -141,14 +155,15 @@ fun ExportShareAccordion(
         )
 
         lastMp4?.let { mp4 ->
-            Button(
+            OutlinedButton(
                 onClick = { vm.shareFile(mp4, "video/mp4", project.title) },
-                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary)
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
             ) {
-                Icon(Icons.Filled.Share, contentDescription = null)
+                Icon(Icons.Filled.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
-                Text("Share Exported MP4")
+                Text("Share Exported MP4", color = MaterialTheme.colorScheme.primary)
             }
         }
 
@@ -624,3 +639,209 @@ fun TextMotionSceneEditorAccordion(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SoundEffectsAccordion(
+    vm: MotionXViewModel,
+    project: ProjectDocument,
+    selectedIdx: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    val isMotion = project.mode == VideoMode.TEXT_MOTION
+    val safeIdx = if (isMotion) {
+        selectedIdx.coerceIn(0, (project.textMotionScenes.size - 1).coerceAtLeast(0))
+    } else {
+        selectedIdx.coerceIn(0, (project.cartoonScenes.size - 1).coerceAtLeast(0))
+    }
+
+    val activeTags = remember(project, safeIdx) {
+        if (isMotion) {
+            project.textMotionScenes.getOrNull(safeIdx)?.let { SoundEffectsEngine.effectiveSfxForTextMotionScene(it, project) }.orEmpty()
+        } else {
+            project.cartoonScenes.getOrNull(safeIdx)?.let { SoundEffectsEngine.effectiveSfxForCartoonScene(it, project) }.orEmpty()
+        }
+    }
+
+    val speechRange = if (isMotion) {
+        project.textMotionScenes.getOrNull(safeIdx)?.let { it.speechStartSec to it.speechEndSec }
+    } else {
+        project.cartoonScenes.getOrNull(safeIdx)?.let { it.speechStartSec to it.speechEndSec }
+    }
+
+    val summaryText = when {
+        !project.sfxEnabled -> "Off • Tap to enable scene sound effects"
+        activeTags.isEmpty() -> "On • ${Math.round(project.sfxVolume * 100)}% • No SFX on scene #${safeIdx + 1}"
+        else -> "Scene #${safeIdx + 1}: ${activeTags.joinToString(", ") { it.label }} • ${Math.round(project.sfxVolume * 100)}%"
+    }
+
+    val catalog = remember(isMotion) {
+        if (isMotion) {
+            listOf(
+                SfxTag.WHOOSH, SfxTag.WHOOSH_DEEP, SfxTag.IMPACT, SfxTag.POP,
+                SfxTag.RISER, SfxTag.DING, SfxTag.COUNT_TICKS, SfxTag.STEP_CLICK,
+                SfxTag.TOGGLE_CLICK, SfxTag.QUESTION_PING, SfxTag.SUCCESS,
+                SfxTag.ALERT, SfxTag.COINS, SfxTag.CAMERA, SfxTag.RAIN, SfxTag.PHONE_RING
+            )
+        } else {
+            listOf(
+                SfxTag.RAIN, SfxTag.THUNDER, SfxTag.BIRDS, SfxTag.WIND,
+                SfxTag.RIVER, SfxTag.TRAFFIC, SfxTag.CRICKETS, SfxTag.FIRE,
+                SfxTag.PHONE_RING, SfxTag.DOOR_KNOCK, SfxTag.DOOR_OPEN, SfxTag.FOOTSTEPS,
+                SfxTag.CLAP, SfxTag.HORN, SfxTag.SPLASH, SfxTag.DOG_BARK,
+                SfxTag.COW_MOO, SfxTag.ROOSTER, SfxTag.BELL, SfxTag.COINS,
+                SfxTag.WRITE, SfxTag.CAMERA, SfxTag.PUNCH, SfxTag.ALERT,
+                SfxTag.SUCCESS, SfxTag.SAD_CHIME, SfxTag.WHOOSH
+            )
+        }
+    }
+
+    StudioAccordionCard(
+        title = if (isMotion) "Motion Sound Effects (Auto SFX)" else "Scene Sound Effects (Auto SFX)",
+        subtitle = summaryText,
+        icon = Icons.Filled.GraphicEq,
+        expanded = expanded,
+        onToggle = onToggle,
+        testTag = "accordion_sfx"
+    ) {
+        // Ultra speech-window sync indicator for active scene
+        if (speechRange != null && speechRange.first >= 0f && speechRange.second > speechRange.first) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                shape = MaterialTheme.shapes.small
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        "CC Speech Window Locked: ${String.format("%.2f", speechRange.first)}s – ${String.format("%.2f", speechRange.second)}s",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Sound Effects", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "Rain, birds, phone call, foley & motion hits",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = project.sfxEnabled,
+                onCheckedChange = { vm.setSfxEnabled(it) },
+                modifier = Modifier.testTag("sfx_enabled_switch")
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Auto-Detect from Scene", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "Matches background, weather, actions & words",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = project.autoSfx,
+                enabled = project.sfxEnabled,
+                onCheckedChange = { vm.setAutoSfx(it) },
+                modifier = Modifier.testTag("sfx_auto_switch")
+            )
+        }
+
+        Text(
+            "SFX Volume: ${Math.round(project.sfxVolume * 100)}% (auto-ducks under voice)",
+            style = MaterialTheme.typography.labelMedium
+        )
+        StudioSlider(
+            value = project.sfxVolume,
+            onValueChange = { vm.setSfxVolume(it) },
+            valueRange = 0f..1f,
+            enabled = project.sfxEnabled,
+            modifier = Modifier.testTag("sfx_volume_slider")
+        )
+
+        if (project.sfxEnabled) {
+            Text(
+                "Scene #${safeIdx + 1} Active SFX (tap to preview & toggle):",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+            if (activeTags.isEmpty()) {
+                Text(
+                    "No SFX attached to this scene yet. Tap any sound below to add it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    activeTags.forEach { tag ->
+                        FilterChip(
+                            selected = true,
+                            onClick = { vm.previewSfx(tag) },
+                            label = { Text(tag.label, maxLines = 1) },
+                            leadingIcon = {
+                                Icon(Icons.Filled.PlayArrow, contentDescription = "Preview ${tag.label}", modifier = Modifier.size(16.dp))
+                            },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { vm.toggleSceneSfx(safeIdx, tag) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Remove ${tag.label}", modifier = Modifier.size(16.dp))
+                                }
+                            },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        )
+                    }
+                }
+            }
+
+            Text(
+                "Sound Library (tap to add / remove & preview):",
+                style = MaterialTheme.typography.labelMedium
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                catalog.forEach { tag ->
+                    val isSelected = tag in activeTags
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { vm.toggleSceneSfx(safeIdx, tag) },
+                        label = { Text(tag.label, maxLines = 1) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+

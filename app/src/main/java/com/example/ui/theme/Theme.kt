@@ -1,5 +1,6 @@
 package com.example.ui.theme
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -10,72 +11,95 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
+/**
+ * Strict 4dp spacing & crisp instrument-motion tokens.
+ */
+object StudioSpace {
+    val xxs = 4.dp
+    val xs = 8.dp
+    val sm = 12.dp
+    val md = 16.dp
+    val lg = 20.dp
+    val xl = 24.dp
+    val xxl = 32.dp
+}
+
+object StudioMotion {
+    const val FAST_MS = 150
+    const val STANDARD_MS = 220
+    const val EMPHASIZED_MS = 280
+    val CrispEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+}
+
 private val MotionXDarkScheme = darkColorScheme(
-    primary = StudioGold,
-    onPrimary = Color(0xFF1A1200),
-    primaryContainer = Color(0xFF3E2C00),
-    onPrimaryContainer = Color(0xFFFFE08A),
-    secondary = StudioPurple,
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFF2E1A6B),
-    onSecondaryContainer = Color(0xFFE3D7FF),
-    tertiary = StudioTeal,
-    onTertiary = Color(0xFF002119),
-    tertiaryContainer = Color(0xFF004738),
-    onTertiaryContainer = Color(0xFF8CFFE1),
-    background = MidnightBg,
-    onBackground = Color.White,
-    surface = MidnightSurface,
-    onSurface = Color.White,
-    surfaceVariant = MidnightCard,
-    onSurfaceVariant = StudioMuted,
-    surfaceContainerLowest = Color(0xFF070B1C),
-    surfaceContainerLow = MidnightSurface,
-    surfaceContainer = MidnightCard,
-    surfaceContainerHigh = MidnightCardElevated,
-    surfaceContainerHighest = Color(0xFF253277),
-    outline = MidnightBorder,
-    outlineVariant = Color(0x14FFFFFF),
-    error = StudioCoral,
-    onError = Color.White
+    primary = VermilionDark,
+    onPrimary = Color(0xFF140704),
+    primaryContainer = VermilionDarkSoft,
+    onPrimaryContainer = VermilionDarkContainerInk,
+    secondary = CarbonInk,
+    onSecondary = CarbonBg,
+    secondaryContainer = CarbonSurfaceRaised,
+    onSecondaryContainer = CarbonInk,
+    tertiary = CarbonInkMuted,
+    onTertiary = CarbonBg,
+    tertiaryContainer = CarbonSurfaceHigh,
+    onTertiaryContainer = CarbonInk,
+    background = CarbonBg,
+    onBackground = CarbonInk,
+    surface = CarbonSurface,
+    onSurface = CarbonInk,
+    surfaceVariant = CarbonSurfaceRaised,
+    onSurfaceVariant = CarbonInkMuted,
+    surfaceContainerLowest = Color(0xFF0B0C0A),
+    surfaceContainerLow = CarbonSurface,
+    surfaceContainer = CarbonSurface,
+    surfaceContainerHigh = CarbonSurfaceRaised,
+    surfaceContainerHighest = CarbonSurfaceHigh,
+    outline = CarbonHairline,
+    outlineVariant = CarbonHairlineSoft,
+    error = ErrorDark,
+    onError = Color(0xFF2B0A07)
 )
 
 private val MotionXLightScheme = lightColorScheme(
-    primary = Color(0xFFD97706),
+    primary = VermilionLight,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFFEF3C7),
-    onPrimaryContainer = Color(0xFF451A03),
-    secondary = StudioPurple,
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFEDE9FE),
-    onSecondaryContainer = Color(0xFF2E1065),
-    tertiary = Color(0xFF059669),
-    onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFD1FAE5),
-    onTertiaryContainer = Color(0xFF022C22),
-    background = DaylightBg,
-    onBackground = DaylightText,
-    surface = DaylightSurface,
-    onSurface = DaylightText,
-    surfaceVariant = DaylightCard,
-    onSurfaceVariant = DaylightMuted,
-    surfaceContainerLowest = Color.White,
-    surfaceContainerLow = DaylightCard,
-    surfaceContainer = DaylightSurface,
-    surfaceContainerHigh = DaylightCardElevated,
-    surfaceContainerHighest = Color(0xFFD9E0FF),
-    outline = DaylightBorder,
-    outlineVariant = Color(0x14141A3D),
-    error = Color(0xFFDC2626),
+    primaryContainer = VermilionLightSoft,
+    onPrimaryContainer = VermilionLightContainerInk,
+    secondary = PaperInk,
+    onSecondary = PaperSurface,
+    secondaryContainer = PaperSurfaceRaised,
+    onSecondaryContainer = PaperInk,
+    tertiary = PaperInkMuted,
+    onTertiary = PaperSurface,
+    tertiaryContainer = PaperSurfaceHigh,
+    onTertiaryContainer = PaperInk,
+    background = PaperBg,
+    onBackground = PaperInk,
+    surface = PaperSurface,
+    onSurface = PaperInk,
+    surfaceVariant = PaperSurfaceRaised,
+    onSurfaceVariant = PaperInkMuted,
+    surfaceContainerLowest = PaperSurface,
+    surfaceContainerLow = PaperBg,
+    surfaceContainer = PaperSurface,
+    surfaceContainerHigh = PaperSurfaceRaised,
+    surfaceContainerHighest = PaperSurfaceHigh,
+    outline = PaperHairline,
+    outlineVariant = PaperHairlineSoft,
+    error = ErrorLight,
     onError = Color.White
 )
 
+/**
+ * Instrument-crisp shape scale (not bubbly default Material 3 pills).
+ */
 val MotionXShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(6.dp),
+    medium = RoundedCornerShape(8.dp),
+    large = RoundedCornerShape(10.dp),
+    extraLarge = RoundedCornerShape(14.dp)
 )
 
 @Composable

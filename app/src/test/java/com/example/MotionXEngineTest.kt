@@ -740,5 +740,192 @@ class MotionXEngineTest {
         val aligned = engine.alignExistingProjectToAudio(tmxProj, "/tmp/promo.wav", "promo.wav", analysis)
         assertEquals(12.0f, aligned.totalDurationSec, 0.05f)
         assertEquals(3, aligned.textMotionScenes.size)
+        assertTrue(aligned.textMotionScenes[0].speechStartSec >= 0.1f)
+        assertTrue(aligned.textMotionScenes[0].speechEndSec > aligned.textMotionScenes[0].speechStartSec)
+    }
+
+    @Test
+    fun speechSyncHelper_locksActiveWindow_weightsPunctuation_andChunksClauses() {
+        // Active speech window holds word 0 during lead-in silence and holds end during trailing silence
+        val pLead = com.example.engine.render.SpeechSyncHelper.computeSpeechProgress(0.3f, 5.0f, 1.0f, 4.0f)
+        val pMid = com.example.engine.render.SpeechSyncHelper.computeSpeechProgress(2.5f, 5.0f, 1.0f, 4.0f)
+        val pTail = com.example.engine.render.SpeechSyncHelper.computeSpeechProgress(4.7f, 5.0f, 1.0f, 4.0f)
+        assertEquals(0f, pLead, 0.001f)
+        assertEquals(0.5f, pMid, 0.001f)
+        assertEquals(1f, pTail, 0.001f)
+
+        // Fallback to linear progress when no speech window attached
+        assertEquals(0.4f, com.example.engine.render.SpeechSyncHelper.computeSpeechProgress(2.0f, 5.0f, -1f, -1f), 0.001f)
+
+        // Punctuation pauses add realistic weight in both English and Bangla
+        val wPlain = com.example.engine.render.SpeechSyncHelper.computeWordWeights(listOf("stop", "now"))
+        val wPause = com.example.engine.render.SpeechSyncHelper.computeWordWeights(listOf("stop.", "now"))
+        assertTrue(wPause[0] > wPlain[0] + 1.0f)
+
+        val bnWeights = com.example.engine.render.SpeechSyncHelper.computeWordWeights(listOf("হ্যালো,", "আমি", "বৃষ্টি", "দেখছি।"))
+        assertEquals(4, bnWeights.size)
+        assertTrue(bnWeights[0] > bnWeights[1])
+
+        // Clause-aware chunking prefers breaking at punctuation rather than mid-phrase
+        val sentence = listOf("One", "two", "three", "four", "five,", "six", "seven", "eight", "nine", "ten")
+        val chunk0 = com.example.engine.render.SpeechSyncHelper.resolvePhraseWindow(sentence, 2, maxWords = 8)
+        assertEquals(0..4, chunk0)
+        val chunk1 = com.example.engine.render.SpeechSyncHelper.resolvePhraseWindow(sentence, 7, maxWords = 8)
+        assertEquals(5..9, chunk1)
+    }
+
+    @Test
+    fun soundEffectsEngine_autoDetectsCartoonAndMotionSfx_synthesizesAndDucks() {
+        // 2D Cartoon rain + thunder + phone call + birds + dog + river + coins + footsteps
+        val rainCallScene = CartoonScene(
+            bgId = "storm",
+            timeOfDay = TimeOfDay.RAIN,
+            text = "বৃষ্টি আর বজ্রপাত হচ্ছে, হঠাৎ ফোনে একটা কল এল!",
+            animals = listOf("dog"),
+            actors = listOf(ActorSpec("rafi", "Rafi", 0.4f, action = CharacterAction.WALK))
+        )
+        val rainTags = com.example.engine.SoundEffectsEngine.detectCartoonSceneSfx(rainCallScene, TimeOfDay.RAIN)
+        assertTrue(com.example.engine.SfxTag.RAIN in rainTags)
+        assertTrue(com.example.engine.SfxTag.PHONE_RING in rainTags || com.example.engine.SfxTag.THUNDER in rainTags)
+
+        val villageScene = CartoonScene(
+            bgId = "riverbank",
+            timeOfDay = TimeOfDay.DAWN,
+            text = "সকালে পাখি ডাকছে, নদীতে নৌকা চলছে আর টাকা গুনছি।",
+            vehicles = listOf("rickshaw")
+        )
+        val villageTags = com.example.engine.SoundEffectsEngine.detectCartoonSceneSfx(villageScene, TimeOfDay.DAY)
+        assertTrue(com.example.engine.SfxTag.BIRDS in villageTags)
+        assertTrue(com.example.engine.SfxTag.RIVER in villageTags)
+        assertTrue(com.example.engine.SfxTag.COINS in villageTags)
+
+        val callScene = CartoonScene(
+            bgId = "office",
+            text = "He got a phone call on his mobile!",
+            emotion = CharacterEmotion.SURPRISE
+        )
+        val callTags = com.example.engine.SoundEffectsEngine.detectCartoonSceneSfx(callScene)
+        assertTrue(com.example.engine.SfxTag.PHONE_RING in callTags)
+
+        // Kinetic Text Motion SFX auto-mapping
+        val statsTags = com.example.engine.SoundEffectsEngine.detectTextMotionSceneSfx(
+            TextMotionScene(type = TextMotionBlockType.STATS, title = "Retention", highlight = "94%")
+        )
+        assertTrue(com.example.engine.SfxTag.COUNT_TICKS in statsTags)
+        assertTrue(com.example.engine.SfxTag.DING in statsTags)
+
+        val toggleTags = com.example.engine.SoundEffectsEngine.detectTextMotionSceneSfx(
+            TextMotionScene(type = TextMotionBlockType.TOGGLE, title = "Old vs New")
+        )
+        assertTrue(com.example.engine.SfxTag.TOGGLE_CLICK in toggleTags)
+
+        val stepsTags = com.example.engine.SoundEffectsEngine.detectTextMotionSceneSfx(
+            TextMotionScene(type = TextMotionBlockType.STEPS, title = "3 Steps", items = listOf("A", "B", "C"))
+        )
+        assertTrue(com.example.engine.SfxTag.STEP_CLICK in stepsTags)
+
+        val questionTags = com.example.engine.SoundEffectsEngine.detectTextMotionSceneSfx(
+            TextMotionScene(type = TextMotionBlockType.QUESTION, title = "Why now?")
+        )
+        assertTrue(com.example.engine.SfxTag.QUESTION_PING in questionTags)
+
+        // Override mute (-tag) and add (+tag)
+        val resolved = com.example.engine.SoundEffectsEngine.resolveEffectiveTags(
+            autoDetected = listOf(com.example.engine.SfxTag.RAIN, com.example.engine.SfxTag.BIRDS),
+            manualOverrides = listOf("-rain", "phone_ring"),
+            autoSfx = true
+        )
+        assertFalse(com.example.engine.SfxTag.RAIN in resolved)
+        assertTrue(com.example.engine.SfxTag.BIRDS in resolved)
+        assertTrue(com.example.engine.SfxTag.PHONE_RING in resolved)
+
+        // Every SfxTag synthesizes non-silent, clipping-free PCM audio
+        com.example.engine.SfxTag.entries.forEach { tag ->
+            val pcm = com.example.engine.SoundEffectsEngine.renderSingleSfxPcm(tag, 0.5f, seed = 42)
+            assertTrue("Tag ${tag.id} should not be empty", pcm.isNotEmpty())
+            val maxAbs = pcm.maxOf { kotlin.math.abs(it.toInt()) }
+            assertTrue("Tag ${tag.id} should be audible (maxAbs=$maxAbs)", maxAbs > 200)
+            assertTrue("Tag ${tag.id} should not clip", maxAbs <= 32767)
+        }
+
+        // Ducking reduces ambient SFX level when strong voiceover is present
+        val rainProj = ProjectDocument(
+            mode = VideoMode.CARTOON_2D,
+            sfxEnabled = true,
+            sfxVolume = 0.8f,
+            cartoonScenes = listOf(CartoonScene(bgId = "storm", timeOfDay = TimeOfDay.RAIN, text = "Rain", durationSec = 2.0f))
+        )
+        val totalSamples = (2.0f * AudioStudioEngine.SAMPLE_RATE).toInt()
+        val loudVoice = ShortArray(totalSamples) { i -> (kotlin.math.sin(i * 0.05) * 22000.0).toInt().toShort() }
+        val sfxDry = com.example.engine.SoundEffectsEngine.renderProjectSfxPcm(rainProj, voicePcm = null)
+        val sfxDucked = com.example.engine.SoundEffectsEngine.renderProjectSfxPcm(rainProj, voicePcm = loudVoice)
+        val dryRms = kotlin.math.sqrt(sfxDry.map { (it / 32768.0).let { v -> v * v } }.average())
+        val duckedRms = kotlin.math.sqrt(sfxDucked.map { (it / 32768.0).let { v -> v * v } }.average())
+        assertTrue("SFX should duck smoothly beneath voice (dry=$dryRms, ducked=$duckedRms)", duckedRms < dryRms * 0.72)
+    }
+
+    @Test
+    fun serializeProject_roundTripsSfxSettingsAndSpeechWindows() {
+        val original = ProjectDocument(
+            title = "Synced Motion",
+            mode = VideoMode.TEXT_MOTION,
+            sfxEnabled = true,
+            sfxVolume = 0.45f,
+            autoSfx = false,
+            textMotionScenes = listOf(
+                TextMotionScene(
+                    type = TextMotionBlockType.HOOK,
+                    title = "Boom!",
+                    subtitle = "Hello world",
+                    durationSec = 3.2f,
+                    sfxTags = listOf("whoosh", "impact"),
+                    speechStartSec = 0.25f,
+                    speechEndSec = 2.85f
+                )
+            )
+        )
+        val json = StoryAndJsonEngine.serializeProject(original)
+        val loaded = StoryAndJsonEngine.deserializeProject(json)
+        assertEquals(true, loaded.sfxEnabled)
+        assertEquals(0.45f, loaded.sfxVolume, 0.01f)
+        assertEquals(false, loaded.autoSfx)
+        assertEquals(listOf("whoosh", "impact"), loaded.textMotionScenes[0].sfxTags)
+        assertEquals(0.25f, loaded.textMotionScenes[0].speechStartSec, 0.01f)
+        assertEquals(2.85f, loaded.textMotionScenes[0].speechEndSec, 0.01f)
+    }
+
+    @Test
+    fun attachAutoSfx_materializesTagsWithoutOverwritingManualOverrides() {
+        val cartoon = ProjectDocument(
+            title = "Rainy Call",
+            mode = VideoMode.CARTOON_2D,
+            autoSfx = true,
+            cartoonScenes = listOf(
+                CartoonScene(bgId = "village_road", timeOfDay = TimeOfDay.RAIN, text = "বৃষ্টি পড়ছে, একটা ফোন কল এল"),
+                CartoonScene(bgId = "room", text = "Quiet room", sfxTags = listOf("-whoosh", "bell"))
+            )
+        )
+        val attachedCartoon = com.example.engine.SoundEffectsEngine.attachAutoSfx(cartoon)
+        assertTrue(attachedCartoon.cartoonScenes[0].sfxTags.contains("rain"))
+        assertTrue(attachedCartoon.cartoonScenes[0].sfxTags.contains("phone_ring"))
+        assertEquals(listOf("-whoosh", "bell"), attachedCartoon.cartoonScenes[1].sfxTags)
+
+        val motion = ProjectDocument(
+            title = "Growth Metrics",
+            mode = VideoMode.TEXT_MOTION,
+            autoSfx = true,
+            textMotionScenes = listOf(
+                TextMotionScene(type = TextMotionBlockType.STATS, title = "3x Growth"),
+                TextMotionScene(type = TextMotionBlockType.TOGGLE, title = "Switch On", sfxTags = listOf("ding"))
+            )
+        )
+        val attachedMotion = com.example.engine.SoundEffectsEngine.attachAutoSfx(motion)
+        assertTrue(attachedMotion.textMotionScenes[0].sfxTags.contains("count_ticks"))
+        assertEquals(listOf("ding"), attachedMotion.textMotionScenes[1].sfxTags)
+
+        // Calling again is idempotent
+        val reattached = com.example.engine.SoundEffectsEngine.attachAutoSfx(attachedMotion)
+        assertEquals(attachedMotion.textMotionScenes[0].sfxTags, reattached.textMotionScenes[0].sfxTags)
     }
 }
+

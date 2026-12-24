@@ -414,7 +414,10 @@ data class CartoonScene(
     val bigCallout: String = "",
     val bigCalloutColor: Long = 0xFFB03A2EL,
     val showSpeechBubble: Boolean = true,
-    val danceStyle: DanceStyle? = null
+    val danceStyle: DanceStyle? = null,
+    val sfxTags: List<String> = emptyList(),
+    val speechStartSec: Float = -1f,
+    val speechEndSec: Float = -1f
 ) {
     val spokenLine: String
         get() = voiceText.ifBlank { text }.trim()
@@ -556,7 +559,10 @@ data class TextMotionScene(
     val emotion: CharacterEmotion = CharacterEmotion.NORMAL,
     val items: List<String> = emptyList(),
     val durationSec: Float = 3.6f,
-    val iconHint: String = ""
+    val iconHint: String = "",
+    val sfxTags: List<String> = emptyList(),
+    val speechStartSec: Float = -1f,
+    val speechEndSec: Float = -1f
 ) {
     val spokenLine: String
         get() = subtitle.ifBlank { title }.trim()
@@ -649,6 +655,9 @@ data class ProjectDocument(
     val audioPath: String? = null,
     val audioName: String? = null,
     val audioOffsetSec: Float = 0f,
+    val sfxEnabled: Boolean = true,
+    val sfxVolume: Float = 0.62f,
+    val autoSfx: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {

@@ -184,12 +184,13 @@ internal object TextMotionRenderer {
             Paint.Align.RIGHT
         )
 
-        // 6. Synced Bottom CC Captions
+        // 6. Synced Bottom CC Captions locked to real speech window (zero drift across lead-in/trailing silence)
         if (project.subtitleEnabled && sc.subtitle.isNotBlank()) {
-            if (theme == TextMotionTheme.YELLOW_KARAOKE || sc.type == TextMotionBlockType.STICK) {
-                drawWordKaraokeCaption(canvas, w, h, unit, sc.subtitle, progress, accentArgb, isLightStage)
+            val speechProgress = SpeechSyncHelper.computeSpeechProgress(localT, dur, sc.speechStartSec, sc.speechEndSec)
+            if (theme == TextMotionTheme.YELLOW_KARAOKE || sc.type == TextMotionBlockType.STICK || project.subtitleStyle == SubtitleStyle.KARAOKE) {
+                drawWordKaraokeCaption(canvas, w, h, unit, sc.subtitle, speechProgress, accentArgb, isLightStage)
             } else {
-                MotionGraphicsRenderer.drawSubtitle(canvas, w, h, sc.subtitle, "", SubtitleStyle.KARAOKE, progress)
+                MotionGraphicsRenderer.drawSubtitle(canvas, w, h, sc.subtitle, "", project.subtitleStyle, speechProgress)
             }
         }
     }
@@ -605,25 +606,12 @@ internal object TextMotionRenderer {
     ) {
         val words = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (words.isEmpty()) return
-        val weights = words.map { it.length.coerceAtLeast(2).toFloat() }
-        val totalW = weights.sum().coerceAtLeast(1f)
-        val targetW = progress.coerceIn(0f, 0.9999f) * totalW
-        var acc = 0f
-        var activeIdx = words.lastIndex
-        for (i in words.indices) {
-            acc += weights[i]
-            if (targetW < acc) {
-                activeIdx = i
-                break
-            }
-        }
+        val (activeIdx, activeFrac) = SpeechSyncHelper.resolveActiveWord(words, progress)
 
-        // Sliding window of max 10 words for crisp readability on short & long lines
-        val windowSize = 10
-        val chunkIdx = activeIdx / windowSize
-        val start = chunkIdx * windowSize
-        val visible = words.subList(start, min(words.size, start + windowSize))
-        val localActive = activeIdx - start
+        // Clause-aware sliding window that breaks cleanly on punctuation for natural reading
+        val windowRange = SpeechSyncHelper.resolvePhraseWindow(words, activeIdx, maxWords = 8)
+        val visible = words.subList(windowRange.first, windowRange.last + 1)
+        val localActive = activeIdx - windowRange.first
 
         val fontSize = (unit * 0.032f).coerceIn(13f, 28f)
         textPaint.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -676,8 +664,16 @@ internal object TextMotionRenderer {
             for ((idx, word) in line) {
                 val ww = textPaint.measureText(word) + padH
                 if (idx == localActive) {
+                    val pop = 1.0f + 0.08f * sin(clamp01(activeFrac * 1.8f) * PI).toFloat()
+                    canvas.save()
+                    val wCx = wx + ww * 0.5f
+                    val wCy = rowY - fontSize * 0.30f
+                    canvas.translate(wCx, wCy)
+                    canvas.scale(pop, pop)
+                    canvas.translate(-wCx, -wCy)
                     drawRR(canvas, wx + 1f, rowY - fontSize * 0.92f, ww - 2f, fontSize * 1.26f, 10f, accent)
                     drawTextAligned(canvas, word, wx + ww * 0.5f, rowY, fontSize, readableOn(accent))
+                    canvas.restore()
                 } else {
                     drawTextAligned(
                         canvas,
@@ -685,7 +681,7 @@ internal object TextMotionRenderer {
                         wx + ww * 0.5f,
                         rowY,
                         fontSize,
-                        Color.argb(if (idx < localActive) 242 else 168, 255, 255, 255)
+                        Color.argb(if (idx < localActive) 244 else 164, 255, 255, 255)
                     )
                 }
                 wx += ww

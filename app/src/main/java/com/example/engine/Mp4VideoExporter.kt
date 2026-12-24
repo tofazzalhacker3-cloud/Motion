@@ -56,10 +56,20 @@ object Mp4VideoExporter {
         val fps = quality.fps
         val totalFrames = (totalDur * fps).roundToInt().coerceAtLeast(fps)
 
-        val pcmSamples: ShortArray? = if (wavAudioFile != null && wavAudioFile.exists() && wavAudioFile.length() > 44) {
+        val voicePcm: ShortArray? = if (wavAudioFile != null && wavAudioFile.exists() && wavAudioFile.length() > 44) {
             AudioStudioEngine(context).readWavAs44100Mono(wavAudioFile)
         } else null
-        val hasAudio = pcmSamples != null && pcmSamples.isNotEmpty()
+        val hasVoice = voicePcm != null && voicePcm.isNotEmpty()
+        val hasSfx = SoundEffectsEngine.hasActiveSfx(project)
+        val hasAudio = hasVoice || hasSfx
+        val targetSamples = (totalDur * AudioStudioEngine.SAMPLE_RATE).roundToInt().coerceAtLeast(1024)
+        val sfxPcm: ShortArray? = if (hasSfx) {
+            onProgress(0.03f, "Synthesizing scene sound effects...")
+            SoundEffectsEngine.renderProjectSfxPcm(project, voicePcm)
+        } else null
+        val pcmSamples: ShortArray? = if (hasAudio) {
+            SoundEffectsEngine.mixVoiceAndSfx(voicePcm, sfxPcm, targetSamples, project.audioOffsetSec)
+        } else null
 
         val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -156,15 +166,15 @@ object Mp4VideoExporter {
             onProgress(0.05f, "Rendering frames...")
             for (frameIdx in 0 until totalFrames) {
                 val tSec = frameIdx.toFloat() / fps.toFloat()
-                val amp = if (pcmSamples != null) {
+                val amp = if (voicePcm != null) {
                     val center = ((tSec - project.audioOffsetSec) * AudioStudioEngine.SAMPLE_RATE).roundToInt()
                     val halfWin = (0.02f * AudioStudioEngine.SAMPLE_RATE).roundToInt()
                     val s0 = (center - halfWin).coerceAtLeast(0)
-                    val s1 = (center + halfWin).coerceAtMost(pcmSamples.size)
+                    val s1 = (center + halfWin).coerceAtMost(voicePcm.size)
                     if (s1 > s0) {
                         var sumSq = 0.0
                         for (k in s0 until s1) {
-                            val v = pcmSamples[k] / 32768.0
+                            val v = voicePcm[k] / 32768.0
                             sumSq += v * v
                         }
                         (kotlin.math.sqrt(sumSq / (s1 - s0)).toFloat() * 4.2f).coerceIn(0f, 1f)
@@ -187,14 +197,8 @@ object Mp4VideoExporter {
             drainVideo(true)
 
             if (hasAudio && audioCodec != null && pcmSamples != null) {
-                onProgress(0.80f, "Encoding voiceover audio...")
-                val targetSamples = (totalDur * AudioStudioEngine.SAMPLE_RATE).roundToInt()
-                val padded = ShortArray(targetSamples)
-                val offsetSamples = (project.audioOffsetSec * AudioStudioEngine.SAMPLE_RATE).roundToInt()
-                for (i in padded.indices) {
-                    val srcIdx = i - offsetSamples
-                    if (srcIdx in pcmSamples.indices) padded[i] = pcmSamples[srcIdx]
-                }
+                onProgress(0.80f, "Encoding voiceover & SFX audio...")
+                val padded = pcmSamples
 
                 val samplesPerChunk = 1024
                 var cursor = 0

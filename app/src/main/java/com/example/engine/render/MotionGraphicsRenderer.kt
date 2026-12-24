@@ -387,19 +387,8 @@ internal object MotionGraphicsRenderer {
         val words = cleanText.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (words.isEmpty()) return
 
-        // Length-weighted active word index synced tightly to scene playback progress
-        val weights = words.map { it.length.coerceAtLeast(2).toFloat() }
-        val totalW = weights.sum().coerceAtLeast(1f)
-        val targetW = progress.coerceIn(0f, 0.9999f) * totalW
-        var acc = 0f
-        var activeIdx = words.lastIndex
-        for (i in words.indices) {
-            acc += weights[i]
-            if (targetW < acc) {
-                activeIdx = i
-                break
-            }
-        }
+        // Punctuation & Bangla/English syllable-weighted active word index synced tightly to speech window
+        val (activeIdx, _) = SpeechSyncHelper.resolveActiveWord(words, progress)
 
         // Bold crisp CC typeface with high readability on both English & Bangla scripts
         val oldTypeface = textPaint.typeface

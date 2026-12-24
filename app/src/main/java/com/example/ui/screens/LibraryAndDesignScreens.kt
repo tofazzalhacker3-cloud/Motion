@@ -326,7 +326,7 @@ fun StockLibraryScreen(
     val customChars by vm.customCharacters.collectAsState()
 
     Column(modifier = modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = tab) {
+        PrimaryTabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Stories (${MotionXCatalog.stockTemplates.size})") })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Cast (${MotionXCatalog.characters.size + customChars.size})") })
             Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Places (${MotionXCatalog.backgrounds.size})") })

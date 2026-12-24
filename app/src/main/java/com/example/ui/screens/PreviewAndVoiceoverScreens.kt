@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -42,6 +43,7 @@ import com.example.ui.components.RatioSelectorRow
 import com.example.ui.components.StudioCard
 import com.example.ui.components.StudioSlider
 import com.example.ui.components.TextMotionSceneEditorAccordion
+import com.example.ui.components.SoundEffectsAccordion
 import com.example.ui.components.VoiceoverScriptAccordion
 import com.example.ui.components.WaveformVisualizer
 import com.example.viewmodel.MotionXViewModel
@@ -124,7 +126,7 @@ fun PreviewStudioScreen(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "${String.format("%.1f", playTime)}s / ${String.format("%.1f", project.totalDurationSec)}s",
+                        text = "${com.example.ui.components.formatTimecode(playTime)} / ${com.example.ui.components.formatTimecode(project.totalDurationSec)}",
                         style = MaterialTheme.typography.labelSmall
                     )
                 }
@@ -147,11 +149,27 @@ fun PreviewStudioScreen(
             }
         }
 
+        // Active-Scene Auto SFX Strip (visible, tap-to-preview)
+        item(key = "preview_auto_sfx_strip") {
+            com.example.ui.components.AutoSfxStrip(
+                project = project,
+                selectedIdx = selectedIdx,
+                onPreview = { vm.previewSfx(it) },
+                onEditClick = { openSection = "sfx" }
+            )
+        }
+
         // Scene Strip
-        item {
+        item(key = "preview_scene_strip") {
             val count = project.sceneCount
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                itemsIndexed((0 until count).toList()) { idx, _ ->
+                itemsIndexed(
+                    items = (0 until count).toList(),
+                    key = { idx, _ ->
+                        if (project.mode == VideoMode.CARTOON_2D) "c_${project.cartoonScenes[idx].id}"
+                        else "m_${project.textMotionScenes[idx].id}"
+                    }
+                ) { idx, _ ->
                     val label = if (project.mode == VideoMode.CARTOON_2D) {
                         val sc = project.cartoonScenes[idx]
                         if (sc.isTitleCard) "Title" else "#${idx + 1} ${sc.speaker}"
@@ -207,6 +225,17 @@ fun PreviewStudioScreen(
                 isSynthesizing = isSynthesizing,
                 expanded = openSection == "audio",
                 onToggle = { openSection = if (openSection == "audio") "" else "audio" }
+            )
+        }
+
+        // 3b. SCENE SOUND EFFECTS (Auto-Detected Rain, Birds, Phone Call, Foley & Motion SFX)
+        item {
+            SoundEffectsAccordion(
+                vm = vm,
+                project = project,
+                selectedIdx = selectedIdx,
+                expanded = openSection == "sfx",
+                onToggle = { openSection = if (openSection == "sfx") "" else "sfx" }
             )
         }
 
@@ -702,7 +731,7 @@ fun VoiceoverScriptScreen(
                         Text(item.spokenText, style = MaterialTheme.typography.bodyMedium)
                     }
                     IconButton(onClick = { vm.previewEmotionVoiceoverLine(item.spokenText, item.emotion) }) {
-                        Icon(Icons.Filled.VolumeUp, contentDescription = "Speak line with emotion")
+                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Speak line with emotion")
                     }
                 }
             }

@@ -62,6 +62,7 @@ class AudioStudioEngine(private val context: Context) {
     private var mediaPlayer: MediaPlayer? = null
     @Volatile
     private var mediaPlayerPrepared = false
+    private var sfxMediaPlayer: MediaPlayer? = null
     private var audioRecord: AudioRecord? = null
     @Volatile
     private var isRecording = false
@@ -447,6 +448,63 @@ class AudioStudioEngine(private val context: Context) {
             mediaPlayer?.release()
         }
         mediaPlayer = null
+        stopSfxPlayback()
+    }
+
+    fun playSfxFile(path: String, startSec: Float = 0f, playbackRate: Float = 1.0f) {
+        stopSfxPlayback()
+        val f = File(path)
+        if (!f.exists() || f.length() <= 44) return
+        val mp = MediaPlayer()
+        sfxMediaPlayer = mp
+        try {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build()
+            )
+            mp.setDataSource(f.absolutePath)
+            mp.prepare()
+            val seekMs = (startSec * 1000f).roundToInt().coerceIn(0, (mp.duration - 1).coerceAtLeast(0))
+            mp.seekTo(seekMs)
+            runCatching {
+                mp.playbackParams = mp.playbackParams.setSpeed(playbackRate.coerceIn(0.5f, 2.0f))
+            }
+            mp.setOnCompletionListener {
+                if (sfxMediaPlayer === mp) stopSfxPlayback()
+            }
+            mp.start()
+        } catch (_: Exception) {
+            stopSfxPlayback()
+        }
+    }
+
+    fun stopSfxPlayback() {
+        val mp = sfxMediaPlayer
+        sfxMediaPlayer = null
+        if (mp != null) {
+            runCatching { mp.stop(); mp.release() }
+        }
+    }
+
+    suspend fun renderProjectSfxCacheWav(project: ProjectDocument): File? = withContext(Dispatchers.Default) {
+        if (!SoundEffectsEngine.hasActiveSfx(project)) return@withContext null
+        val dir = File(context.cacheDir, "sfx_cache").apply { mkdirs() }
+        val key = SoundEffectsEngine.buildSfxCacheKey(project)
+        val outFile = File(dir, "sfx_$key.wav")
+        if (outFile.exists() && outFile.length() > 44) return@withContext outFile
+
+        // Prune older cache files so disk stays tidy
+        dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach { runCatching { it.delete() } }
+
+        val voicePcm = project.audioPath
+            ?.let { File(it) }
+            ?.takeIf { it.exists() && it.length() > 44 }
+            ?.let { readWavAs44100Mono(it) }
+        val sfxPcm = SoundEffectsEngine.renderProjectSfxPcm(project, voicePcm)
+        SoundEffectsEngine.writeWavFile(outFile, sfxPcm, SAMPLE_RATE)
+        outFile
     }
 
     // -------------------------------------------------------------------------
@@ -835,17 +893,58 @@ class AudioStudioEngine(private val context: Context) {
     fun estimateSpeechWeight(text: String): Float {
         val clean = StoryAndJsonEngine.cleanSpokenLine(text)
         if (clean.isBlank()) return 1.0f
-        val words = clean.split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
-        val isBangla = StoryAndJsonEngine.containsBanglaScript(clean)
-        val nonSpaceChars = clean.count { !it.isWhitespace() && it !in ",.;:!?।—–-\"'()" }
-        val pauseWeight = Regex("\\.{3}|[।?!]").findAll(clean).count() * 0.9f +
-            clean.count { it == ',' || it == ';' } * 0.35f
-        val base = if (isBangla) {
-            max(words * 1.15f, nonSpaceChars * 0.24f)
-        } else {
-            max(words * 0.92f, nonSpaceChars * 0.20f)
+        val words = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return 1.0f
+        val weights = com.example.engine.render.SpeechSyncHelper.computeWordWeights(words)
+        return weights.sum().coerceAtLeast(0.8f)
+    }
+
+    /**
+     * Finds the exact active speech window `[relStart, relEnd]` inside a scene `[segStart, segEnd]`
+     * by inspecting real detected utterances and falling back to the RMS energy envelope.
+     * Returns `-1f to -1f` only when no energy/utterance data is available.
+     */
+    fun computeActiveSpeechSpan(
+        segStart: Float,
+        segEnd: Float,
+        analysis: AudioAnalysisResult
+    ): Pair<Float, Float> {
+        val dur = (segEnd - segStart).coerceAtLeast(0.1f)
+        val overlapping = analysis.utterances.filter { u ->
+            u.endSec > segStart + 0.04f && u.startSec < segEnd - 0.04f
         }
-        return (base + pauseWeight).coerceAtLeast(0.8f)
+        if (overlapping.isNotEmpty()) {
+            val absStart = overlapping.minOf { it.startSec }.coerceIn(segStart, segEnd)
+            val absEnd = overlapping.maxOf { it.endSec }.coerceIn(absStart, segEnd)
+            if (absEnd - absStart >= 0.14f) {
+                return (absStart - segStart).coerceIn(0f, dur) to (absEnd - segStart).coerceIn(0f, dur)
+            }
+        }
+        val env = analysis.rmsEnvelope
+        val step = analysis.envelopeStepSec
+        if (env.isNotEmpty() && step > 0f) {
+            val i0 = (segStart / step).toInt().coerceIn(0, env.lastIndex)
+            val i1 = (segEnd / step).toInt().coerceIn(i0, env.lastIndex)
+            var peak = 0f
+            for (i in i0..i1) if (env[i] > peak) peak = env[i]
+            if (peak > 0.03f) {
+                val thr = (peak * 0.18f).coerceAtLeast(0.03f)
+                var first = -1
+                var last = -1
+                for (i in i0..i1) {
+                    if (env[i] >= thr) {
+                        if (first < 0) first = i
+                        last = i
+                    }
+                }
+                if (first >= 0 && last > first) {
+                    val relS = ((first * step) - segStart).coerceIn(0f, dur)
+                    val relE = (((last + 1) * step) - segStart).coerceIn(relS + 0.12f, dur)
+                    return relS to relE
+                }
+            }
+        }
+        return -1f to -1f
     }
 
     /**
@@ -1049,11 +1148,14 @@ class AudioStudioEngine(private val context: Context) {
 
                 val boundaries = computeExactBoundaries(spokenScenes.map { it.spokenLine.ifBlank { it.text } }, shiftedAnalysis)
                 val syncedSpoken = spokenScenes.mapIndexed { idx, sc ->
-                    val segDur = (boundaries[idx + 1] - boundaries[idx]).coerceAtLeast(0.4f)
-                    sc.copy(durationSec = segDur)
+                    val segS = boundaries[idx]
+                    val segE = boundaries[idx + 1]
+                    val segDur = (segE - segS).coerceAtLeast(0.4f)
+                    val (spStart, spEnd) = computeActiveSpeechSpan(segS, segE, shiftedAnalysis)
+                    sc.copy(durationSec = segDur, speechStartSec = spStart, speechEndSec = spEnd)
                 }
                 val finalScenes = if (hasTitle) {
-                    listOf(scenes.first().copy(durationSec = titleDur)) + syncedSpoken
+                    listOf(scenes.first().copy(durationSec = titleDur, speechStartSec = -1f, speechEndSec = -1f)) + syncedSpoken
                 } else syncedSpoken
 
                 project.copy(
@@ -1070,7 +1172,14 @@ class AudioStudioEngine(private val context: Context) {
                 }
                 val boundaries = computeExactBoundaries(scenes.map { it.spokenLine.ifBlank { it.title } }, analysis)
                 val synced = scenes.mapIndexed { idx, sc ->
-                    sc.copy(durationSec = (boundaries[idx + 1] - boundaries[idx]).coerceAtLeast(0.4f))
+                    val segS = boundaries[idx]
+                    val segE = boundaries[idx + 1]
+                    val (spStart, spEnd) = computeActiveSpeechSpan(segS, segE, analysis)
+                    sc.copy(
+                        durationSec = (segE - segS).coerceAtLeast(0.4f),
+                        speechStartSec = spStart,
+                        speechEndSec = spEnd
+                    )
                 }
                 project.copy(
                     textMotionScenes = synced,
@@ -1111,7 +1220,10 @@ class AudioStudioEngine(private val context: Context) {
                 TextMotionBlockType.STATS
             )
             val tmScenes = effectiveLines.mapIndexed { idx, rawLine ->
-                val segDur = (boundaries[idx + 1] - boundaries[idx]).coerceAtLeast(0.4f)
+                val segS = boundaries[idx]
+                val segE = boundaries[idx + 1]
+                val segDur = (segE - segS).coerceAtLeast(0.4f)
+                val (spStart, spEnd) = computeActiveSpeechSpan(segS, segE, analysis)
                 val stripped = StoryAndJsonEngine.stripListPrefix(rawLine)
                 val colon = stripped.indexOf(':')
                 val spoken = when {
@@ -1141,7 +1253,9 @@ class AudioStudioEngine(private val context: Context) {
                     highlight = hl,
                     subtitle = if (useTranscript) spoken else "",
                     emotion = emo,
-                    durationSec = segDur
+                    durationSec = segDur,
+                    speechStartSec = spStart,
+                    speechEndSec = spEnd
                 )
             }
             return ProjectDocument(
@@ -1262,6 +1376,7 @@ class AudioStudioEngine(private val context: Context) {
             }.sortedBy { it.x }
             prevSpeaker = speakerName
 
+            val (spStart, spEnd) = computeActiveSpeechSpan(segStart, segEnd, analysis)
             val (shot, move) = StoryAndJsonEngine.detectCameraExtreme(spokenText, emo, actors.size, isNewPlace)
             scenes.add(
                 CartoonScene(
@@ -1280,7 +1395,9 @@ class AudioStudioEngine(private val context: Context) {
                     motionGraphic = if (spokenText.isNotBlank()) StoryAndJsonEngine.autoDetectMotionGraphic(spokenText, speakerName) else null,
                     timeLabel = if (spokenText.isNotBlank()) StoryAndJsonEngine.extractTimeLabel(spokenText) else "",
                     locationLabel = StoryAndJsonEngine.extractLocationLabel(spokenText, sceneBg),
-                    showSpeechBubble = spokenText.isNotBlank()
+                    showSpeechBubble = spokenText.isNotBlank(),
+                    speechStartSec = spStart,
+                    speechEndSec = spEnd
                 )
             )
         }

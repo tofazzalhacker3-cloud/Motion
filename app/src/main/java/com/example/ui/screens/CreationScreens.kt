@@ -36,6 +36,7 @@ import com.example.ui.components.RatioSelectorRow
 import com.example.ui.components.StudioCard
 import com.example.ui.components.StudioSlider
 import com.example.ui.components.TextMotionSceneEditorAccordion
+import com.example.ui.components.SoundEffectsAccordion
 import com.example.ui.components.VoiceoverScriptAccordion
 import com.example.ui.components.WaveformVisualizer
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -403,7 +404,7 @@ fun TextMotionStudioScreen(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "${String.format("%.1f", playTime)}s / ${String.format("%.1f", project.totalDurationSec)}s",
+                        text = "${com.example.ui.components.formatTimecode(playTime)} / ${com.example.ui.components.formatTimecode(project.totalDurationSec)}",
                         style = MaterialTheme.typography.labelSmall
                     )
                 }
@@ -444,6 +445,15 @@ fun TextMotionStudioScreen(
                         Text("Script", maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
+                        onClick = { openSection = "sfx" },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Icon(Icons.Outlined.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("SFX", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
                         onClick = { openSection = "export" },
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
@@ -454,6 +464,16 @@ fun TextMotionStudioScreen(
                     }
                 }
             }
+        }
+
+        // Active-Scene Auto SFX Strip (visible, tap-to-preview)
+        item(key = "tmx_auto_sfx_strip") {
+            com.example.ui.components.AutoSfxStrip(
+                project = project,
+                selectedIdx = selectedIdx,
+                onPreview = { vm.previewSfx(it) },
+                onEditClick = { openSection = "sfx" }
+            )
         }
 
         // Scene Strip Chips
@@ -490,7 +510,18 @@ fun TextMotionStudioScreen(
             )
         }
 
-        // 2. VOICEOVER SCRIPT (Clean / Emotion / Timed + TTS Track)
+        // 2. SOUND EFFECTS (Auto-Detected Kinetic Motion SFX + Speech Lock Badge)
+        item {
+            SoundEffectsAccordion(
+                vm = vm,
+                project = project,
+                selectedIdx = selectedIdx,
+                expanded = openSection == "sfx",
+                onToggle = { openSection = if (openSection == "sfx") "" else "sfx" }
+            )
+        }
+
+        // 3. VOICEOVER SCRIPT (Clean / Emotion / Timed + TTS Track)
         item {
             VoiceoverScriptAccordion(
                 vm = vm,

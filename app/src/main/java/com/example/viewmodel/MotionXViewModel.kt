@@ -70,11 +70,13 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _project = MutableStateFlow(
-        ProjectDocument(
-            title = MotionXCatalog.stockTemplates.first().title,
-            mode = VideoMode.CARTOON_2D,
-            aspectRatio = AspectRatio.RATIO_9_16,
-            cartoonScenes = MotionXCatalog.stockTemplates.first().scenes
+        SoundEffectsEngine.attachAutoSfx(
+            ProjectDocument(
+                title = MotionXCatalog.stockTemplates.first().title,
+                mode = VideoMode.CARTOON_2D,
+                aspectRatio = AspectRatio.RATIO_9_16,
+                cartoonScenes = MotionXCatalog.stockTemplates.first().scenes
+            )
         )
     )
     val project: StateFlow<ProjectDocument> = _project.asStateFlow()
@@ -136,6 +138,7 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
     private var playJob: Job? = null
+    private var sfxPrepJob: Job? = null
     private var lastSpokenSceneIndex = -1
     private var activeRecordingFile: File? = null
 
@@ -207,6 +210,9 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
             audioEngine.playAudioFile(audioFile.absolutePath, startAt, _playbackSpeed.value)
         }
 
+        // Play procedural synced SFX bed + motion UI hits in lockstep
+        launchSyncedSfxPlayback(proj, _playTimeSec.value)
+
         playJob?.cancel()
         playJob = viewModelScope.launch {
             var lastNs = System.nanoTime()
@@ -275,7 +281,9 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
     fun pause() {
         _isPlaying.value = false
         playJob?.cancel()
+        sfxPrepJob?.cancel()
         audioEngine.stopPlayback()
+        audioEngine.stopSfxPlayback()
         audioEngine.stopTts()
     }
 
@@ -293,7 +301,96 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
                 val startAt = (clamped - proj.audioOffsetSec).coerceAtLeast(0f)
                 audioEngine.playAudioFile(audioFile.absolutePath, startAt, _playbackSpeed.value)
             }
+            launchSyncedSfxPlayback(proj, clamped)
         }
+    }
+
+    private fun launchSyncedSfxPlayback(proj: ProjectDocument, startTimelineSec: Float) {
+        sfxPrepJob?.cancel()
+        if (!com.example.engine.SoundEffectsEngine.hasActiveSfx(proj)) {
+            audioEngine.stopSfxPlayback()
+            return
+        }
+        val speed = _playbackSpeed.value
+        sfxPrepJob = viewModelScope.launch {
+            val wav = audioEngine.renderProjectSfxCacheWav(proj) ?: return@launch
+            if (!_isPlaying.value) return@launch
+            val livePos = _playTimeSec.value.coerceAtLeast(startTimelineSec)
+            audioEngine.playSfxFile(wav.absolutePath, livePos, speed)
+        }
+    }
+
+    fun previewSfx(tag: com.example.engine.SfxTag) {
+        com.example.engine.SoundEffectsEngine.playPreviewSfx(tag)
+    }
+
+    fun setSfxEnabled(enabled: Boolean) {
+        updateProject { it.copy(sfxEnabled = enabled) }
+        if (!enabled) audioEngine.stopSfxPlayback()
+        else if (_isPlaying.value) launchSyncedSfxPlayback(_project.value, _playTimeSec.value)
+    }
+
+    fun setAutoSfx(auto: Boolean) {
+        updateProject { it.copy(autoSfx = auto) }
+        if (_isPlaying.value) launchSyncedSfxPlayback(_project.value, _playTimeSec.value)
+    }
+
+    fun setSfxVolume(volume: Float) {
+        val v = volume.coerceIn(0f, 1f)
+        updateProject { it.copy(sfxVolume = v) }
+    }
+
+    fun toggleSceneSfx(sceneIdx: Int, tag: com.example.engine.SfxTag) {
+        val proj = _project.value
+        updateProject { p ->
+            when (p.mode) {
+                VideoMode.CARTOON_2D -> {
+                    val sc = p.cartoonScenes.getOrNull(sceneIdx) ?: return@updateProject p
+                    val autoTags = com.example.engine.SoundEffectsEngine.detectCartoonSceneSfx(sc, p.timeOfDay)
+                    val updatedOverrides = updateOverrideList(sc.sfxTags, autoTags, tag, p.autoSfx)
+                    val list = p.cartoonScenes.toMutableList()
+                    list[sceneIdx] = sc.copy(sfxTags = updatedOverrides)
+                    p.copy(cartoonScenes = list)
+                }
+                VideoMode.TEXT_MOTION -> {
+                    val sc = p.textMotionScenes.getOrNull(sceneIdx) ?: return@updateProject p
+                    val autoTags = com.example.engine.SoundEffectsEngine.detectTextMotionSceneSfx(sc, p.textMotionTheme)
+                    val updatedOverrides = updateOverrideList(sc.sfxTags, autoTags, tag, p.autoSfx)
+                    val list = p.textMotionScenes.toMutableList()
+                    list[sceneIdx] = sc.copy(sfxTags = updatedOverrides)
+                    p.copy(textMotionScenes = list)
+                }
+            }
+        }
+        val activeAfter = when (_project.value.mode) {
+            VideoMode.CARTOON_2D -> _project.value.cartoonScenes.getOrNull(sceneIdx)?.let {
+                com.example.engine.SoundEffectsEngine.effectiveSfxForCartoonScene(it, _project.value)
+            }.orEmpty()
+            VideoMode.TEXT_MOTION -> _project.value.textMotionScenes.getOrNull(sceneIdx)?.let {
+                com.example.engine.SoundEffectsEngine.effectiveSfxForTextMotionScene(it, _project.value)
+            }.orEmpty()
+        }
+        if (tag in activeAfter) previewSfx(tag)
+        if (_isPlaying.value && proj.sfxEnabled) launchSyncedSfxPlayback(_project.value, _playTimeSec.value)
+    }
+
+    private fun updateOverrideList(
+        current: List<String>,
+        autoTags: List<com.example.engine.SfxTag>,
+        tag: com.example.engine.SfxTag,
+        autoEnabled: Boolean
+    ): List<String> {
+        val next = current.toMutableList()
+        val id = tag.id
+        val negId = "-$id"
+        val isAuto = autoEnabled && tag in autoTags
+        when {
+            id in next -> next.remove(id)
+            negId in next -> next.remove(negId)
+            isAuto -> next.add(negId)
+            else -> next.add(id)
+        }
+        return next
     }
 
     fun jumpToScene(index: Int) {
@@ -337,16 +434,18 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
     fun loadStockTemplate(template: StockStoryTemplate, openPreview: Boolean = true) {
         pause()
         val s = settings.value
-        _project.value = ProjectDocument(
-            title = template.title,
-            mode = template.mode,
-            aspectRatio = template.aspectRatio,
-            subtitleEnabled = s.defaultSubtitles,
-            voiceoverEnabled = s.defaultVoiceover,
-            voiceoverSpeed = s.defaultVoiceoverSpeed,
-            cartoonScenes = template.scenes,
-            textMotionScenes = template.motionScenes,
-            textMotionTheme = template.motionTheme
+        _project.value = SoundEffectsEngine.attachAutoSfx(
+            ProjectDocument(
+                title = template.title,
+                mode = template.mode,
+                aspectRatio = template.aspectRatio,
+                subtitleEnabled = s.defaultSubtitles,
+                voiceoverEnabled = s.defaultVoiceover,
+                voiceoverSpeed = s.defaultVoiceoverSpeed,
+                cartoonScenes = template.scenes,
+                textMotionScenes = template.motionScenes,
+                textMotionTheme = template.motionTheme
+            )
         )
         _playTimeSec.value = 0f
         _selectedSceneIdx.value = 0
@@ -370,15 +469,17 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
                 CTA: Start Creating Now | MOTIONX
             """.trimIndent()
             val scenes = StoryAndJsonEngine.parseTextMotionScript(script)
-            _project.value = ProjectDocument(
-                title = cleanTopic,
-                mode = VideoMode.TEXT_MOTION,
-                aspectRatio = ratio,
-                subtitleEnabled = s.defaultSubtitles,
-                voiceoverEnabled = s.defaultVoiceover,
-                voiceoverSpeed = s.defaultVoiceoverSpeed,
-                textMotionTheme = TextMotionTheme.MAROON,
-                textMotionScenes = scenes
+            _project.value = SoundEffectsEngine.attachAutoSfx(
+                ProjectDocument(
+                    title = cleanTopic,
+                    mode = VideoMode.TEXT_MOTION,
+                    aspectRatio = ratio,
+                    subtitleEnabled = s.defaultSubtitles,
+                    voiceoverEnabled = s.defaultVoiceover,
+                    voiceoverSpeed = s.defaultVoiceoverSpeed,
+                    textMotionTheme = TextMotionTheme.MAROON,
+                    textMotionScenes = scenes
+                )
             )
             _playTimeSec.value = 0f
             navigateTo(StudioRoute.TEXT_MOTION)
@@ -401,8 +502,10 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
                 cartoonScenes = scenes
             )
             val report = StoryAndJsonEngine.analyzeVoiceoverProject(tempDoc)
-            _project.value = tempDoc.copy(
-                voiceoverSpeed = minOf(s.defaultVoiceoverSpeed, report.recommendedSpeed)
+            _project.value = SoundEffectsEngine.attachAutoSfx(
+                tempDoc.copy(
+                    voiceoverSpeed = minOf(s.defaultVoiceoverSpeed, report.recommendedSpeed)
+                )
             )
             _playTimeSec.value = 0f
             _selectedSceneIdx.value = 0
@@ -428,14 +531,16 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         val scenes = StoryAndJsonEngine.buildCartoonScenesFromStory(
             cleanTitle, cleanScript, leadCharacterId, defaultBgId, cameraMove
         )
-        _project.value = _project.value.copy(
-            id = UUID.randomUUID().toString(),
-            title = cleanTitle,
-            mode = VideoMode.CARTOON_2D,
-            aspectRatio = ratio,
-            subtitleEnabled = subtitles,
-            voiceoverEnabled = voiceover,
-            cartoonScenes = scenes
+        _project.value = SoundEffectsEngine.attachAutoSfx(
+            _project.value.copy(
+                id = UUID.randomUUID().toString(),
+                title = cleanTitle,
+                mode = VideoMode.CARTOON_2D,
+                aspectRatio = ratio,
+                subtitleEnabled = subtitles,
+                voiceoverEnabled = voiceover,
+                cartoonScenes = scenes
+            )
         )
         _playTimeSec.value = 0f
         _selectedSceneIdx.value = 0
@@ -457,15 +562,17 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         }
         val s = settings.value
         val cur = _project.value
-        val updated = cur.copy(
-            title = title.ifBlank { theme.title },
-            mode = VideoMode.TEXT_MOTION,
-            aspectRatio = ratio,
-            subtitleEnabled = s.defaultSubtitles,
-            voiceoverEnabled = s.defaultVoiceover,
-            voiceoverSpeed = s.defaultVoiceoverSpeed,
-            textMotionTheme = theme,
-            textMotionScenes = parsed
+        val updated = SoundEffectsEngine.attachAutoSfx(
+            cur.copy(
+                title = title.ifBlank { theme.title },
+                mode = VideoMode.TEXT_MOTION,
+                aspectRatio = ratio,
+                subtitleEnabled = s.defaultSubtitles,
+                voiceoverEnabled = s.defaultVoiceover,
+                voiceoverSpeed = s.defaultVoiceoverSpeed,
+                textMotionTheme = theme,
+                textMotionScenes = parsed
+            )
         )
         val existingAnalysis = _audioAnalysis.value
         val existingPath = cur.audioPath
@@ -487,10 +594,12 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         return try {
             val parsed = StoryAndJsonEngine.parseJsonToProject(rawJson, settings.value.defaultRatio)
             val s = settings.value
-            _project.value = parsed.copy(
-                subtitleEnabled = s.defaultSubtitles,
-                voiceoverEnabled = s.defaultVoiceover,
-                voiceoverSpeed = s.defaultVoiceoverSpeed
+            _project.value = SoundEffectsEngine.attachAutoSfx(
+                parsed.copy(
+                    subtitleEnabled = s.defaultSubtitles,
+                    voiceoverEnabled = s.defaultVoiceover,
+                    voiceoverSpeed = s.defaultVoiceoverSpeed
+                )
             )
             _playTimeSec.value = 0f
             _selectedSceneIdx.value = 0
@@ -515,7 +624,7 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
 
     fun openSavedProject(proj: ProjectDocument) {
         pause()
-        _project.value = proj
+        _project.value = SoundEffectsEngine.attachAutoSfx(proj)
         _playTimeSec.value = 0f
         _selectedSceneIdx.value = 0
         proj.audioPath?.let { path ->
@@ -742,15 +851,17 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
             _stagedAudioName.value = displayName
             _stagedAudioAnalysis.value = analysis
 
-            val newProj = audioEngine.buildAudioToVideoProject(
-                title = title,
-                transcript = transcript,
-                wavPath = wavFile.absolutePath,
-                wavName = displayName,
-                analysis = analysis,
-                ratio = ratio,
-                mode = mode,
-                textMotionTheme = textMotionTheme
+            val newProj = SoundEffectsEngine.attachAutoSfx(
+                audioEngine.buildAudioToVideoProject(
+                    title = title,
+                    transcript = transcript,
+                    wavPath = wavFile.absolutePath,
+                    wavName = displayName,
+                    analysis = analysis,
+                    ratio = ratio,
+                    mode = mode,
+                    textMotionTheme = textMotionTheme
+                )
             )
             _project.value = newProj
             _playTimeSec.value = 0f
@@ -841,9 +952,11 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
             ratio = _project.value.aspectRatio
         )
         val s = settings.value
-        _project.value = built.copy(
-            subtitleEnabled = s.defaultSubtitles,
-            voiceoverEnabled = s.defaultVoiceover
+        _project.value = SoundEffectsEngine.attachAutoSfx(
+            built.copy(
+                subtitleEnabled = s.defaultSubtitles,
+                voiceoverEnabled = s.defaultVoiceover
+            )
         )
         _playTimeSec.value = 0f
         _selectedSceneIdx.value = 0

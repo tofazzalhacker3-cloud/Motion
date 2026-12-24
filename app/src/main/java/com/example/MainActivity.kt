@@ -80,7 +80,7 @@ fun MotionXAppRoot(vm: MotionXViewModel, effectiveDark: Boolean) {
 
     var showSplash by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
-        delay(4150L)
+        delay(4850L)
         showSplash = false
     }
 

@@ -185,7 +185,10 @@ object MotionXRenderer {
                 }
 
                 if (project.subtitleEnabled && sc.text.isNotBlank()) {
-                    MotionGraphicsRenderer.drawSubtitle(canvas, w, h, sc.text, sc.speaker, project.subtitleStyle, progress)
+                    val speechProgress = com.example.engine.render.SpeechSyncHelper.computeSpeechProgress(
+                        localT, dur, sc.speechStartSec, sc.speechEndSec
+                    )
+                    MotionGraphicsRenderer.drawSubtitle(canvas, w, h, sc.text, sc.speaker, project.subtitleStyle, speechProgress)
                 }
             }
         }

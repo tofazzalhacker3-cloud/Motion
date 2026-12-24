@@ -451,6 +451,14 @@ object StoryAndJsonEngine {
                 }
             }
             val iconHint = item.optString("icon").ifBlank { item.optString("iconHint").ifBlank { item.optString("metaphor") } }
+            val sfxList = mutableListOf<String>()
+            item.optJSONArray("sfx")?.let { sfxArr ->
+                for (j in 0 until sfxArr.length()) {
+                    sfxArr.optString(j)?.takeIf { it.isNotBlank() }?.let { sfxList.add(it) }
+                }
+            }
+            val spStart = item.optDouble("speechStartSec", -1.0).toFloat()
+            val spEnd = item.optDouble("speechEndSec", -1.0).toFloat()
             if (sceneTitle.isNotBlank() || subtitle.isNotBlank()) {
                 scenes.add(
                     TextMotionScene(
@@ -462,7 +470,10 @@ object StoryAndJsonEngine {
                         emotion = emotion,
                         items = itemsList,
                         durationSec = dur,
-                        iconHint = iconHint
+                        iconHint = iconHint,
+                        sfxTags = sfxList,
+                        speechStartSec = spStart,
+                        speechEndSec = spEnd
                     )
                 )
             }
@@ -778,6 +789,14 @@ object StoryAndJsonEngine {
             val (autoBigText, autoBigCol) = extractBigCallout(text)
             val resolvedBig = bigText.ifBlank { autoBigText }
             val showBubble = rawObj.optBoolean("showSpeechBubble", true)
+            val sfxList = mutableListOf<String>()
+            rawObj.optJSONArray("sfx")?.let { sfxArr ->
+                for (j in 0 until sfxArr.length()) {
+                    sfxArr.optString(j)?.takeIf { it.isNotBlank() }?.let { sfxList.add(it) }
+                }
+            }
+            val spStart = rawObj.optDouble("speechStartSec", -1.0).toFloat()
+            val spEnd = rawObj.optDouble("speechEndSec", -1.0).toFloat()
 
             parsedScenes.add(
                 CartoonScene(
@@ -804,7 +823,10 @@ object StoryAndJsonEngine {
                     bigCallout = resolvedBig,
                     bigCalloutColor = autoBigCol,
                     showSpeechBubble = showBubble,
-                    danceStyle = sceneDance
+                    danceStyle = sceneDance,
+                    sfxTags = sfxList,
+                    speechStartSec = spStart,
+                    speechEndSec = spEnd
                 )
             )
         }
@@ -1623,6 +1645,9 @@ object StoryAndJsonEngine {
         project.audioPath?.let { root.put("audioPath", it) }
         project.audioName?.let { root.put("audioName", it) }
         root.put("audioOffsetSec", project.audioOffsetSec.toDouble())
+        root.put("sfxEnabled", project.sfxEnabled)
+        root.put("sfxVolume", project.sfxVolume.toDouble())
+        root.put("autoSfx", project.autoSfx)
         root.put("createdAt", project.createdAt)
         root.put("updatedAt", project.updatedAt)
 
@@ -1652,6 +1677,9 @@ object StoryAndJsonEngine {
                 if (sc.bigCallout.isNotBlank()) o.put("bigCallout", sc.bigCallout)
                 o.put("showSpeechBubble", sc.showSpeechBubble)
                 sc.danceStyle?.let { o.put("danceStyle", it.id) }
+                if (sc.sfxTags.isNotEmpty()) o.put("sfx", JSONArray(sc.sfxTags))
+                if (sc.speechStartSec >= 0f) o.put("speechStartSec", sc.speechStartSec.toDouble())
+                if (sc.speechEndSec >= 0f) o.put("speechEndSec", sc.speechEndSec.toDouble())
 
                 val actorsArr = JSONArray()
                 sc.actors.forEach { a ->
@@ -1711,6 +1739,9 @@ object StoryAndJsonEngine {
                 o.put("items", JSONArray(tm.items))
                 o.put("duration", tm.durationSec.toDouble())
                 if (tm.iconHint.isNotBlank()) o.put("iconHint", tm.iconHint)
+                if (tm.sfxTags.isNotEmpty()) o.put("sfx", JSONArray(tm.sfxTags))
+                if (tm.speechStartSec >= 0f) o.put("speechStartSec", tm.speechStartSec.toDouble())
+                if (tm.speechEndSec >= 0f) o.put("speechEndSec", tm.speechEndSec.toDouble())
                 arr.put(o)
             }
             root.put("scenes", arr)
@@ -1734,6 +1765,9 @@ object StoryAndJsonEngine {
             audioPath = root.optString("audioPath").takeIf { it.isNotBlank() },
             audioName = root.optString("audioName").takeIf { it.isNotBlank() },
             audioOffsetSec = root.optDouble("audioOffsetSec", 0.0).toFloat(),
+            sfxEnabled = root.optBoolean("sfxEnabled", true),
+            sfxVolume = root.optDouble("sfxVolume", 0.62).toFloat().coerceIn(0f, 1.2f),
+            autoSfx = root.optBoolean("autoSfx", true),
             createdAt = root.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis())
         )
