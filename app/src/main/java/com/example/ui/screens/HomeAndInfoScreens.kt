@@ -39,6 +39,7 @@ import com.example.model.VideoMode
 import com.example.ui.components.AccentPrimaryButton
 import com.example.ui.components.RatioSelectorRow
 import com.example.ui.components.StudioCard
+import com.example.ui.components.StudioSlider
 import com.example.ui.theme.StudioGold
 import com.example.ui.theme.StudioOrange
 import com.example.ui.theme.StudioPurple
@@ -591,7 +592,7 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
-                Slider(
+                StudioSlider(
                     value = settings.defaultVoiceoverSpeed,
                     onValueChange = onSetDefaultVoiceSpeed,
                     valueRange = 0.65f..1.20f

@@ -31,6 +31,7 @@ import com.example.ui.components.AccentPrimaryButton
 import com.example.ui.components.MotionXCanvasStage
 import com.example.ui.components.RatioSelectorRow
 import com.example.ui.components.StudioCard
+import com.example.ui.components.StudioSlider
 import com.example.ui.components.WaveformVisualizer
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.viewmodel.MotionXViewModel
@@ -364,7 +365,7 @@ fun TextMotionStudioScreen(
                     ) {
                         Icon(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = "Play or pause")
                     }
-                    Slider(
+                    StudioSlider(
                         value = playTime.coerceIn(0f, project.totalDurationSec),
                         onValueChange = { vm.seekTo(it) },
                         valueRange = 0f..project.totalDurationSec.coerceAtLeast(1f),
@@ -449,7 +450,7 @@ fun TextMotionStudioScreen(
                     modifier = Modifier.fillMaxWidth().testTag("tmx_script_input")
                 )
                 Text("Duration per Scene: ${String.format("%.1fs", sceneDur)}", style = MaterialTheme.typography.labelMedium)
-                Slider(
+                StudioSlider(
                     value = sceneDur,
                     onValueChange = { sceneDur = it },
                     valueRange = 2.0f..7.0f

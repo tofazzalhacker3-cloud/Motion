@@ -16,8 +16,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.components.AnimatedMotionXSplash
 import com.example.ui.components.MotionXTopBar
-import com.example.ui.components.SplashBrandingOverlay
 import com.example.ui.components.StudioDrawerContent
 import com.example.ui.screens.*
 import com.example.ui.theme.MotionXTheme
@@ -55,7 +55,7 @@ fun MotionXAppRoot(vm: MotionXViewModel) {
 
     var showSplash by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
-        delay(1150L)
+        delay(4150L)
         showSplash = false
     }
 
@@ -152,7 +152,7 @@ fun MotionXAppRoot(vm: MotionXViewModel) {
             }
         }
 
-        SplashBrandingOverlay(
+        AnimatedMotionXSplash(
             visible = showSplash,
             onDismiss = { showSplash = false }
         )

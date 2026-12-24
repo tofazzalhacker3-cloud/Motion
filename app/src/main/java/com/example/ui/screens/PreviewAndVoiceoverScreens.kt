@@ -38,6 +38,7 @@ import com.example.ui.components.AccentPrimaryButton
 import com.example.ui.components.MotionXCanvasStage
 import com.example.ui.components.RatioSelectorRow
 import com.example.ui.components.StudioCard
+import com.example.ui.components.StudioSlider
 import com.example.ui.components.WaveformVisualizer
 import com.example.viewmodel.MotionXViewModel
 import com.example.viewmodel.StudioRoute
@@ -124,7 +125,7 @@ fun PreviewStudioScreen(
                     ) {
                         Icon(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = "Play or pause")
                     }
-                    Slider(
+                    StudioSlider(
                         value = playTime.coerceIn(0f, project.totalDurationSec),
                         onValueChange = { vm.seekTo(it) },
                         valueRange = 0f..project.totalDurationSec.coerceAtLeast(1f),
@@ -420,7 +421,7 @@ fun PreviewStudioScreen(
                     }
 
                     Text("Audio Offset: ${String.format("%.1fs", project.audioOffsetSec)}", style = MaterialTheme.typography.labelMedium)
-                    Slider(
+                    StudioSlider(
                         value = project.audioOffsetSec,
                         onValueChange = { off -> vm.updateProject { it.copy(audioOffsetSec = off) } },
                         valueRange = -3.0f..3.0f
@@ -443,14 +444,14 @@ fun PreviewStudioScreen(
                 }
 
                 Text("Voiceover Speed (Slower = deeper emotion): ${String.format("%.2fx", project.voiceoverSpeed)}", style = MaterialTheme.typography.labelMedium)
-                Slider(
+                StudioSlider(
                     value = project.voiceoverSpeed,
                     onValueChange = { spd -> vm.updateProject { it.copy(voiceoverSpeed = spd) } },
                     valueRange = 0.60f..1.25f
                 )
 
                 Text("Voice Pitch: ${String.format("%.2f", project.voicePitch)}", style = MaterialTheme.typography.labelMedium)
-                Slider(
+                StudioSlider(
                     value = project.voicePitch,
                     onValueChange = { p -> vm.updateProject { it.copy(voicePitch = p) } },
                     valueRange = 0.70f..1.35f
@@ -541,7 +542,7 @@ fun PreviewStudioScreen(
                     }
 
                     Text("Scene Duration: ${String.format("%.1fs", sc.durationSec)}", style = MaterialTheme.typography.labelMedium)
-                    Slider(
+                    StudioSlider(
                         value = sc.durationSec,
                         onValueChange = { d ->
                             vm.updateProject { p ->
@@ -880,7 +881,7 @@ fun VoiceoverScriptScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
-                Slider(
+                StudioSlider(
                     value = project.voiceoverSpeed,
                     onValueChange = { spd -> vm.updateProject { it.copy(voiceoverSpeed = spd) } },
                     valueRange = 0.60f..1.15f
