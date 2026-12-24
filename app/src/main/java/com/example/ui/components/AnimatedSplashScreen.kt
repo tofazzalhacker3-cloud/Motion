@@ -441,7 +441,7 @@ fun AnimatedMotionXSplash(
  *   Z4: Four hollow L-shaped viewfinder corner brackets sliding diagonally into lock
  *   Z5: Crisp diagonal specular finish gleam clipped strictly to the logo silhouette
  */
-private fun DrawScope.drawMotionXLogoPartByPart(
+internal fun DrawScope.drawMotionXLogoPartByPart(
     triStrokeProg: Float,
     triFillProg: Float,
     triScale: Float,

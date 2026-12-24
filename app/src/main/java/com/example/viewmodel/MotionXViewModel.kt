@@ -134,6 +134,12 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
     private val _lastExportedMp4 = MutableStateFlow<File?>(null)
     val lastExportedMp4: StateFlow<File?> = _lastExportedMp4.asStateFlow()
 
+    private val _lastExportedVideoUri = MutableStateFlow<Uri?>(null)
+    val lastExportedVideoUri: StateFlow<Uri?> = _lastExportedVideoUri.asStateFlow()
+
+    private val _lastSavedVideoPath = MutableStateFlow<String?>(null)
+    val lastSavedVideoPath: StateFlow<String?> = _lastSavedVideoPath.asStateFlow()
+
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
@@ -995,7 +1001,7 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
                         _exportProgress.value = p * 0.25f
                     }
                 }
-                val outMp4 = Mp4VideoExporter.exportProjectToMp4(
+                val saved = Mp4VideoExporter.exportProjectToMp4(
                     context = getApplication(),
                     project = proj,
                     customCharacters = customCharacters.value,
@@ -1005,9 +1011,19 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
                     _exportProgress.value = if (proj.audioPath == null && proj.voiceoverEnabled) 0.25f + frac * 0.75f else frac
                     _exportStatus.value = msg
                 }
-                _lastExportedMp4.value = outMp4
-                _exportStatus.value = "Ready: ${outMp4.name} (${outMp4.length() / 1024} KB)"
-                showToast("MP4 Video exported!")
+                _lastExportedMp4.value = saved.cacheFile
+                _lastExportedVideoUri.value = saved.publicUri
+                _lastSavedVideoPath.value = saved.displayPath
+                val kb = saved.cacheFile.length() / 1024
+                _exportStatus.value = if (saved.savedToPublicStorage) {
+                    "Saved to ${saved.displayPath} (${kb} KB)"
+                } else {
+                    "Exported (${kb} KB): ${saved.displayPath}"
+                }
+                showToast(
+                    if (saved.savedToPublicStorage) "Saved to Internal Storage/${saved.displayPath}"
+                    else "Video exported to app folder"
+                )
             } catch (e: Exception) {
                 _exportStatus.value = "Export failed: ${e.message}"
                 showToast("Export error: ${e.message}")
@@ -1017,9 +1033,12 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun shareFile(file: File, mimeType: String, title: String) {
+    fun shareFile(file: File, mimeType: String, title: String, contentUri: Uri? = null) {
         val ctx = getApplication<Application>()
-        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+        val uri = when {
+            contentUri != null && contentUri.scheme == "content" -> contentUri
+            else -> FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+        }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -1032,32 +1051,42 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         ctx.startActivity(chooser)
     }
 
+    fun shareLastExportedMp4(title: String) {
+        val file = _lastExportedMp4.value ?: return
+        shareFile(file, "video/mp4", title, _lastExportedVideoUri.value)
+    }
+
     fun exportAndShareThumbnail() {
         viewModelScope.launch {
-            val file = Mp4VideoExporter.exportThumbnailPng(
+            val saved = Mp4VideoExporter.exportThumbnailPng(
                 getApplication(), _project.value, customCharacters.value, _playTimeSec.value
             )
-            shareFile(file, "image/png", "${_project.value.title} Thumbnail")
+            showToast(if (saved.savedToPublicStorage) "Saved to ${saved.displayPath}" else "Thumbnail exported")
+            shareFile(saved.cacheFile, "image/png", "${_project.value.title} Thumbnail", saved.publicUri)
         }
     }
 
     fun exportAndShareSrt() {
         viewModelScope.launch {
             val srt = StoryAndJsonEngine.buildSrtSubtitles(_project.value)
-            val dir = File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
-            val file = File(dir, "captions_${System.currentTimeMillis()}.srt")
-            withContext(Dispatchers.IO) { file.writeText(srt) }
-            shareFile(file, "text/plain", "${_project.value.title} Subtitles (.srt)")
+            val fileName = "captions_${System.currentTimeMillis()}.srt"
+            val saved = Mp4VideoExporter.exportTextArtifact(
+                getApplication(), fileName, srt, "application/x-subrip"
+            )
+            showToast(if (saved.savedToPublicStorage) "Saved to ${saved.displayPath}" else "SRT exported")
+            shareFile(saved.cacheFile, "text/plain", "${_project.value.title} Subtitles (.srt)", saved.publicUri)
         }
     }
 
     fun exportAndShareProjectJson() {
         viewModelScope.launch {
             val json = StoryAndJsonEngine.serializeProject(_project.value)
-            val dir = File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
-            val file = File(dir, "project_${System.currentTimeMillis()}.json")
-            withContext(Dispatchers.IO) { file.writeText(json) }
-            shareFile(file, "application/json", "${_project.value.title} Project (.json)")
+            val fileName = "project_${System.currentTimeMillis()}.json"
+            val saved = Mp4VideoExporter.exportTextArtifact(
+                getApplication(), fileName, json, "application/json"
+            )
+            showToast(if (saved.savedToPublicStorage) "Saved to ${saved.displayPath}" else "JSON exported")
+            shareFile(saved.cacheFile, "application/json", "${_project.value.title} Project (.json)", saved.publicUri)
         }
     }
 

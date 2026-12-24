@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,17 +22,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.data.MotionXCatalog
 import com.example.data.local.AppThemeMode
 import com.example.data.local.StudioSettings
@@ -100,7 +95,7 @@ fun HomeDashboardScreen(
             }
         }
 
-        // 2. Hero Screening Frame (neutral carbon scrim, no blue/purple tint) + Single Primary CTA
+        // 2. Zero-Lag Live Animated Dual-Monitor Hero Banner + Single Primary CTA
         item(key = "hero") {
             Column(
                 modifier = Modifier
@@ -108,53 +103,9 @@ fun HomeDashboardScreen(
                     .widthIn(max = 640.dp),
                 verticalArrangement = Arrangement.spacedBy(StudioSpace.sm)
             ) {
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(192.dp)
-                        .clickable { onNavigate(StudioRoute.STORY_QUICK) }
-                ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_studio_hero_1798045978217),
-                            contentDescription = "MotionX Studio screening stage",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            Color.Black.copy(alpha = 0.14f),
-                                            Color.Black.copy(alpha = 0.84f)
-                                        )
-                                    )
-                                )
-                        )
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(StudioSpace.md),
-                            verticalArrangement = Arrangement.spacedBy(StudioSpace.xxs)
-                        ) {
-                            Text(
-                                text = "Turn script, audio or JSON into finished MP4",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = Color(0xFFF3F2EC)
-                            )
-                            Text(
-                                text = "Built-in cartoon foley & motion sound effects attach automatically",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFC8C5BA)
-                            )
-                        }
-                    }
-                }
+                com.example.ui.components.StudioHeroBanner(
+                    onClick = { onNavigate(StudioRoute.STORY_QUICK) }
+                )
 
                 // Single primary action per screen
                 AccentPrimaryButton(

@@ -1,5 +1,6 @@
 package com.example.engine
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -7,11 +8,17 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.example.model.CharacterRig
 import com.example.model.ProjectDocument
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -24,11 +31,22 @@ enum class ExportQuality(val label: String, val fps: Int, val bitrate: Int, val 
     HIGH("High Crisp (30fps)", 30, 4_800_000, 1.0f)
 }
 
+data class SavedExportResult(
+    val cacheFile: File,
+    val publicUri: Uri?,
+    val displayPath: String,
+    val savedToPublicStorage: Boolean
+)
+
 /**
  * Pure Native MP4 Video + AAC Audio Exporter using Android MediaCodec Surface + MediaMuxer.
- * Zero HTML, zero WebView, zero background music — includes Voice/Audio track only.
+ * Automatically publishes exported MP4 videos into internal storage `Movies/MotionX`,
+ * thumbnails into `Pictures/MotionX`, and SRT/JSON into `Download/MotionX` using
+ * MediaStore (API 29+, zero permission required) or MediaScanner (API 24-28).
  */
 object Mp4VideoExporter {
+
+    const val MOTIONX_FOLDER = "MotionX"
 
     suspend fun exportProjectToMp4(
         context: Context,
@@ -37,14 +55,11 @@ object Mp4VideoExporter {
         quality: ExportQuality = ExportQuality.STANDARD,
         wavAudioFile: File? = null,
         onProgress: (Float, String) -> Unit
-    ): File = withContext(Dispatchers.Default) {
+    ): SavedExportResult = withContext(Dispatchers.Default) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val safeName = project.title
-            .replace(Regex("[^A-Za-z0-9_\\- ]"), "")
-            .trim()
-            .replace(" ", "_")
-            .ifBlank { "motionx_video" }
-        val outFile = File(exportDir, "${safeName}_${System.currentTimeMillis()}.mp4")
+        val safeName = sanitizeFileName(project.title, fallback = "motionx_video")
+        val fileName = "${safeName}_${System.currentTimeMillis()}.mp4"
+        val outFile = File(exportDir, fileName)
 
         // Ensure dimensions are even (required by H.264 hardware encoders)
         val rawW = (project.aspectRatio.widthPx * quality.scale).roundToInt()
@@ -158,75 +173,113 @@ object Mp4VideoExporter {
                         videoCodec.releaseOutputBuffer(outIdx, false)
                         if ((videoBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                     }
+                    else -> if (!endOfStream) break
+                }
+            }
+        }
+
+        fun drainAudio(endOfStream: Boolean) {
+            val codec = audioCodec ?: return
+            while (true) {
+                val outIdx = codec.dequeueOutputBuffer(audioBufferInfo, if (endOfStream) 10_000 else 0)
+                when {
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) break
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        audioTrackIndex = muxer.addTrack(codec.outputFormat)
+                        tryStartMuxer()
+                    }
+                    outIdx >= 0 -> {
+                        val encoded = codec.getOutputBuffer(outIdx)!!
+                        if ((audioBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && audioBufferInfo.size > 0) {
+                            encoded.position(audioBufferInfo.offset)
+                            encoded.limit(audioBufferInfo.offset + audioBufferInfo.size)
+                            if (muxerStarted) {
+                                muxer.writeSampleData(audioTrackIndex, encoded, audioBufferInfo)
+                            } else {
+                                val copy = ByteBuffer.allocate(audioBufferInfo.size).put(encoded)
+                                copy.flip()
+                                val infoCopy = MediaCodec.BufferInfo().apply {
+                                    set(0, audioBufferInfo.size, audioBufferInfo.presentationTimeUs, audioBufferInfo.flags)
+                                }
+                                pendingAudioFrames.add(copy to infoCopy)
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((audioBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                    }
+                    else -> if (!endOfStream) break
                 }
             }
         }
 
         try {
-            onProgress(0.05f, "Rendering frames...")
-            for (frameIdx in 0 until totalFrames) {
-                val tSec = frameIdx.toFloat() / fps.toFloat()
-                val amp = if (voicePcm != null) {
-                    val center = ((tSec - project.audioOffsetSec) * AudioStudioEngine.SAMPLE_RATE).roundToInt()
-                    val halfWin = (0.02f * AudioStudioEngine.SAMPLE_RATE).roundToInt()
-                    val s0 = (center - halfWin).coerceAtLeast(0)
-                    val s1 = (center + halfWin).coerceAtMost(voicePcm.size)
-                    if (s1 > s0) {
+            for (frame in 0 until totalFrames) {
+                val timeSec = (frame.toFloat() / fps.toFloat()).coerceAtMost(totalDur)
+                val canvas: Canvas = inputSurface.lockCanvas(null)
+                try {
+                    val liveAmp = if (hasVoice) {
+                        val sampleIdx = ((timeSec - project.audioOffsetSec) * AudioStudioEngine.SAMPLE_RATE)
+                            .roundToInt()
+                            .coerceIn(0, (voicePcm!!.size - 1).coerceAtLeast(0))
+                        val winEnd = (sampleIdx + 735).coerceAtMost(voicePcm.size)
                         var sumSq = 0.0
-                        for (k in s0 until s1) {
+                        val count = (winEnd - sampleIdx).coerceAtLeast(1)
+                        for (k in sampleIdx until winEnd) {
                             val v = voicePcm[k] / 32768.0
                             sumSq += v * v
                         }
-                        (kotlin.math.sqrt(sumSq / (s1 - s0)).toFloat() * 4.2f).coerceIn(0f, 1f)
-                    } else 0f
-                } else -1f
-
-                val canvas = inputSurface.lockCanvas(null)
-                try {
-                    MotionXRenderer.drawFrame(canvas, width, height, project, tSec, customCharacters, amp)
+                        (kotlin.math.sqrt(sumSq / count) * 4.5).toFloat().coerceIn(0f, 1f)
+                    } else -1f
+                    MotionXRenderer.drawFrame(canvas, width, height, project, timeSec, customCharacters, liveAmp)
                 } finally {
                     inputSurface.unlockCanvasAndPost(canvas)
                 }
-                drainVideo(false)
-
-                if (frameIdx % 6 == 0) {
-                    val p = 0.05f + 0.70f * (frameIdx.toFloat() / totalFrames.toFloat())
-                    onProgress(p, "Rendering video frame ${frameIdx + 1} / $totalFrames")
+                drainVideo(endOfStream = false)
+                if (frame % 3 == 0 || frame == totalFrames - 1) {
+                    onProgress(
+                        (frame + 1).toFloat() / totalFrames.toFloat() * (if (hasAudio) 0.78f else 0.94f),
+                        "Rendering frame ${frame + 1} / $totalFrames"
+                    )
                 }
             }
-            drainVideo(true)
 
-            if (hasAudio && audioCodec != null && pcmSamples != null) {
-                onProgress(0.80f, "Encoding voiceover & SFX audio...")
-                val padded = pcmSamples
+            drainVideo(endOfStream = true)
 
-                val samplesPerChunk = 1024
-                var cursor = 0
+            if (audioCodec != null && pcmSamples != null) {
+                onProgress(0.84f, if (hasSfx && hasVoice) "Encoding voiceover + SFX..." else if (hasSfx) "Encoding scene SFX..." else "Encoding voiceover audio...")
+                var offset = 0
+                val chunkSamples = 1024
+                var sawInputEOS = false
                 var sawOutputEOS = false
-                var sentInputEOS = false
 
                 while (!sawOutputEOS) {
-                    if (!sentInputEOS) {
-                        val inIdx = audioCodec.dequeueInputBuffer(5000)
+                    if (!sawInputEOS) {
+                        val inIdx = audioCodec.dequeueInputBuffer(10_000)
                         if (inIdx >= 0) {
                             val inBuf = audioCodec.getInputBuffer(inIdx)!!
                             inBuf.clear()
-                            if (cursor >= padded.size) {
-                                audioCodec.queueInputBuffer(inIdx, 0, 0, (cursor * 1_000_000L) / AudioStudioEngine.SAMPLE_RATE, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                sentInputEOS = true
+                            if (offset >= pcmSamples.size) {
+                                audioCodec.queueInputBuffer(
+                                    inIdx, 0, 0,
+                                    (offset * 1_000_000L) / AudioStudioEngine.SAMPLE_RATE,
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                )
+                                sawInputEOS = true
                             } else {
-                                val count = min(samplesPerChunk, padded.size - cursor)
-                                val byteArr = ByteArray(count * 2)
-                                ByteBuffer.wrap(byteArr).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(padded, cursor, count)
-                                inBuf.put(byteArr)
-                                val ptsUs = (cursor * 1_000_000L) / AudioStudioEngine.SAMPLE_RATE
-                                audioCodec.queueInputBuffer(inIdx, 0, byteArr.size, ptsUs, 0)
-                                cursor += count
+                                val count = min(chunkSamples, pcmSamples.size - offset)
+                                val byteBuf = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN)
+                                for (i in 0 until count) {
+                                    byteBuf.putShort(pcmSamples[offset + i])
+                                }
+                                inBuf.put(byteBuf.array())
+                                val ptsUs = (offset * 1_000_000L) / AudioStudioEngine.SAMPLE_RATE
+                                audioCodec.queueInputBuffer(inIdx, 0, count * 2, ptsUs, 0)
+                                offset += count
                             }
                         }
                     }
 
-                    val outIdx = audioCodec.dequeueOutputBuffer(audioBufferInfo, 5000)
+                    val outIdx = audioCodec.dequeueOutputBuffer(audioBufferInfo, 10_000)
                     when {
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             audioTrackIndex = muxer.addTrack(audioCodec.outputFormat)
@@ -256,15 +309,24 @@ object Mp4VideoExporter {
                     }
                 }
             }
-
-            onProgress(1.0f, "Export complete!")
-            outFile
         } finally {
             runCatching { videoCodec.stop(); videoCodec.release() }
             runCatching { audioCodec?.stop(); audioCodec?.release() }
             runCatching { inputSurface.release() }
             runCatching { if (muxerStarted) muxer.stop(); muxer.release() }
         }
+
+        // Publish MP4 directly into Internal Storage -> Movies/MotionX so Gallery & File Manager show it immediately!
+        onProgress(0.96f, "Saving to Movies/$MOTIONX_FOLDER...")
+        val saved = publishToPublicStorage(
+            context = context,
+            sourceFile = outFile,
+            fileName = fileName,
+            mimeType = "video/mp4",
+            category = PublicCategory.VIDEO
+        )
+        onProgress(1.0f, "Saved to ${saved.displayPath}")
+        saved
     }
 
     suspend fun exportThumbnailPng(
@@ -272,14 +334,150 @@ object Mp4VideoExporter {
         project: ProjectDocument,
         customCharacters: List<CharacterRig>,
         timeSec: Float
-    ): File = withContext(Dispatchers.Default) {
+    ): SavedExportResult = withContext(Dispatchers.Default) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(exportDir, "thumb_${System.currentTimeMillis()}.png")
+        val fileName = "${sanitizeFileName(project.title, "motionx")}_thumb_${System.currentTimeMillis()}.png"
+        val file = File(exportDir, fileName)
         val bmp = Bitmap.createBitmap(project.aspectRatio.widthPx, project.aspectRatio.heightPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         MotionXRenderer.drawFrame(canvas, bmp.width, bmp.height, project, timeSec, customCharacters)
         FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
         bmp.recycle()
-        file
+        publishToPublicStorage(
+            context = context,
+            sourceFile = file,
+            fileName = fileName,
+            mimeType = "image/png",
+            category = PublicCategory.IMAGE
+        )
     }
+
+    suspend fun exportTextArtifact(
+        context: Context,
+        fileName: String,
+        content: String,
+        mimeType: String
+    ): SavedExportResult = withContext(Dispatchers.IO) {
+        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val file = File(exportDir, fileName)
+        file.writeText(content)
+        publishToPublicStorage(
+            context = context,
+            sourceFile = file,
+            fileName = fileName,
+            mimeType = mimeType,
+            category = PublicCategory.DOWNLOAD
+        )
+    }
+
+    private enum class PublicCategory { VIDEO, IMAGE, DOWNLOAD }
+
+    /**
+     * Publishes a finished file into user-visible Internal Storage under:
+     *  - VIDEO    -> Movies/MotionX/<fileName>
+     *  - IMAGE    -> Pictures/MotionX/<fileName>
+     *  - DOWNLOAD -> Download/MotionX/<fileName>
+     *
+     * Uses Scoped Storage MediaStore on Android 10+ (zero runtime permission needed)
+     * and direct public folder copy + MediaScanner on Android 7-9.
+     */
+    private fun publishToPublicStorage(
+        context: Context,
+        sourceFile: File,
+        fileName: String,
+        mimeType: String,
+        category: PublicCategory
+    ): SavedExportResult {
+        val baseDirName = when (category) {
+            PublicCategory.VIDEO -> Environment.DIRECTORY_MOVIES
+            PublicCategory.IMAGE -> Environment.DIRECTORY_PICTURES
+            PublicCategory.DOWNLOAD -> Environment.DIRECTORY_DOWNLOADS
+        }
+        val relFolder = "$baseDirName/$MOTIONX_FOLDER"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val collection = when (category) {
+                PublicCategory.VIDEO -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                PublicCategory.IMAGE -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                PublicCategory.DOWNLOAD -> MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            }
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relFolder)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+                if (category == PublicCategory.VIDEO) {
+                    put(MediaStore.Video.Media.TITLE, fileName.substringBeforeLast('.'))
+                    put(MediaStore.Video.Media.DATE_ADDED, System.currentTimeMillis() / 1000L)
+                }
+            }
+            val insertedUri = runCatching { resolver.insert(collection, values) }.getOrNull()
+            if (insertedUri != null) {
+                val writeOk = runCatching {
+                    resolver.openOutputStream(insertedUri)?.use { out ->
+                        FileInputStream(sourceFile).use { input ->
+                            input.copyTo(out, bufferSize = 64 * 1024)
+                        }
+                    } ?: error("Null output stream")
+                    val readyValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
+                    resolver.update(insertedUri, readyValues, null, null)
+                }.isSuccess
+                if (writeOk) {
+                    return SavedExportResult(
+                        cacheFile = sourceFile,
+                        publicUri = insertedUri,
+                        displayPath = "$relFolder/$fileName",
+                        savedToPublicStorage = true
+                    )
+                } else {
+                    runCatching { resolver.delete(insertedUri, null, null) }
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val publicRoot = Environment.getExternalStoragePublicDirectory(baseDirName)
+            val targetDir = File(publicRoot, MOTIONX_FOLDER)
+            val savedLegacy = runCatching {
+                if (!targetDir.exists()) targetDir.mkdirs()
+                val destFile = File(targetDir, fileName)
+                sourceFile.copyTo(destFile, overwrite = true)
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(destFile.absolutePath),
+                    arrayOf(mimeType),
+                    null
+                )
+                destFile
+            }.getOrNull()
+            if (savedLegacy != null && savedLegacy.exists()) {
+                return SavedExportResult(
+                    cacheFile = savedLegacy,
+                    publicUri = Uri.fromFile(savedLegacy),
+                    displayPath = "$relFolder/$fileName",
+                    savedToPublicStorage = true
+                )
+            }
+        }
+
+        // Safe app-scoped fallback if public MediaStore is unavailable
+        val fallbackDir = File(context.getExternalFilesDir(baseDirName) ?: context.filesDir, MOTIONX_FOLDER).apply { mkdirs() }
+        val fallbackFile = File(fallbackDir, fileName)
+        runCatching { sourceFile.copyTo(fallbackFile, overwrite = true) }
+        return SavedExportResult(
+            cacheFile = if (fallbackFile.exists()) fallbackFile else sourceFile,
+            publicUri = null,
+            displayPath = "Android/data/${context.packageName}/files/$relFolder/$fileName",
+            savedToPublicStorage = false
+        )
+    }
+
+    private fun sanitizeFileName(raw: String, fallback: String): String =
+        raw.replace(Regex("[^A-Za-z0-9_\\- ]"), "")
+            .trim()
+            .replace(Regex("\\s+"), "_")
+            .take(48)
+            .ifBlank { fallback }
 }

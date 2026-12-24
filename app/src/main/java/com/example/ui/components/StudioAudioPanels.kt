@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -21,6 +22,8 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,9 +116,18 @@ fun ExportShareAccordion(
     expanded: Boolean,
     onToggle: () -> Unit
 ) {
+    val ctx = LocalContext.current
+    val savedPath by vm.lastSavedVideoPath.collectAsState()
+    val legacyWriteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        // Export proceeds regardless; falls back cleanly if user denies on Android 7-9
+        vm.exportMp4(selectedQuality)
+    }
+
     StudioAccordionCard(
         title = "Export MP4 Video & Share",
-        subtitle = "Native H.264 MP4 + Voiceover & SFX • PNG • SRT • JSON",
+        subtitle = "Saves to Internal Storage / Movies / MotionX",
         icon = Icons.Filled.VideoFile,
         expanded = expanded,
         onToggle = onToggle,
@@ -147,16 +159,45 @@ fun ExportShareAccordion(
         }
 
         AccentPrimaryButton(
-            text = if (isExporting) "Exporting MP4..." else "Export MP4 Video",
+            text = if (isExporting) "Exporting MP4..." else "Export to Movies/MotionX",
             icon = Icons.Filled.Download,
             enabled = !isExporting,
-            onClick = { vm.exportMp4(selectedQuality) },
+            onClick = {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                    ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    legacyWriteLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else {
+                    vm.exportMp4(selectedQuality)
+                }
+            },
             testTag = "export_mp4_button"
         )
 
-        lastMp4?.let { mp4 ->
+        lastMp4?.let {
+            if (!savedPath.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.FolderOpen,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = savedPath.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             OutlinedButton(
-                onClick = { vm.shareFile(mp4, "video/mp4", project.title) },
+                onClick = { vm.shareLastExportedMp4(project.title) },
                 shape = MaterialTheme.shapes.small,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
