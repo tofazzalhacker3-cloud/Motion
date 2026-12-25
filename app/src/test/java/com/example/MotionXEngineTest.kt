@@ -927,5 +927,125 @@ class MotionXEngineTest {
         val reattached = com.example.engine.SoundEffectsEngine.attachAutoSfx(attachedMotion)
         assertEquals(attachedMotion.textMotionScenes[0].sfxTags, reattached.textMotionScenes[0].sfxTags)
     }
+
+    @Test
+    fun cartesiaVoiceDetection_classifiesAllFiveCategoriesInBanglaAndEnglish() {
+        assertEquals(
+            CartesiaVoiceCategory.GHOST,
+            com.example.engine.CartesiaTtsEngine.detectVoiceCategory("ভূত", null, CharacterEmotion.FEAR, "কে হাঁটছে?")
+        )
+        assertEquals(
+            CartesiaVoiceCategory.GHOST,
+            com.example.engine.CartesiaTtsEngine.detectVoiceCategory("Shadow Ghost")
+        )
+        assertEquals(
+            CartesiaVoiceCategory.OLD,
+            com.example.engine.CartesiaTtsEngine.detectVoiceCategory("Dada")
+        )
+        assertEquals(
+            CartesiaVoiceCategory.OLD,
+            com.example.engine.CartesiaTtsEngine.detectVoiceCategory("বৃদ্ধ বাবা")
+        )
+        assertEquals(
+            CartesiaVoiceCategory.BOY,
+            com.example.engine.CartesiaTtsEngine.detectVoiceCategory("Little Boy")
+        )
+        assertEquals(
+            CartesiaVoiceCategory.BOY,
+            com.example.engine.CartesiaTtsEngine.detectVoiceCategory("খোকা")
+        )
+        assertEquals(
+            CartesiaVoiceCategory.GIRL,
+            com.example.engine.CartesiaTtsEngine.detectVoiceCategory("Mina")
+        )
+        assertEquals(
+            CartesiaVoiceCategory.GIRL,
+            com.example.engine.CartesiaTtsEngine.detectVoiceCategory("মা")
+        )
+        assertEquals(
+            CartesiaVoiceCategory.YOUNG,
+            com.example.engine.CartesiaTtsEngine.detectVoiceCategory("Narrator")
+        )
+    }
+
+    @Test
+    fun cartesiaAutoAssign_selectsDistinctVoicesForAllFiveSlots() {
+        val sampleVoices = listOf(
+            com.example.engine.CartesiaRemoteVoice("v-ghost", "Whisper Ghost", "eerie dark horror", "en", "neutral"),
+            com.example.engine.CartesiaRemoteVoice("v-old", "Wise Elder", "mature grandfather warm", "en", "masculine"),
+            com.example.engine.CartesiaRemoteVoice("v-boy", "Sunny Kid", "playful bright boy", "en", "masculine"),
+            com.example.engine.CartesiaRemoteVoice("v-girl", "Sweet Maya", "soft woman warm", "bn", "feminine"),
+            com.example.engine.CartesiaRemoteVoice("v-young", "Clear Narrator", "friendly young storyteller", "en", "masculine")
+        )
+        val assigned = com.example.engine.CartesiaTtsEngine.autoAssignVoiceCategories(sampleVoices)
+        assertEquals("v-ghost", assigned[CartesiaVoiceCategory.GHOST])
+        assertEquals("v-old", assigned[CartesiaVoiceCategory.OLD])
+        assertEquals("v-boy", assigned[CartesiaVoiceCategory.BOY])
+        assertEquals("v-girl", assigned[CartesiaVoiceCategory.GIRL])
+        assertEquals("v-young", assigned[CartesiaVoiceCategory.YOUNG])
+    }
+
+    @Test
+    fun jsonTo3D_parsesMode3D_attachesSfx_andRendersAllEnvironments() {
+        val raw = """
+            ```json
+            {
+              "title": "Village 3D Test",
+              "mode": "3d",
+              "aspect_ratio": "9:16",
+              "scenes": [
+                {
+                  "bg": "village",
+                  "duration": 4.0,
+                  "speaker": "Rafi",
+                  "emotion": "happy",
+                  "text": "চলো স্কুলে যাই!",
+                  "actors": [{"id": "rafi", "x": 0.4, "y": 0.88, "action": "walk"}]
+                },
+                {
+                  "bg": "graveyard",
+                  "duration": 4.0,
+                  "speaker": "Ghost",
+                  "emotion": "fear",
+                  "text": "কে ওখানে?",
+                  "actors": [{"id": "dada", "x": 0.5, "y": 0.86, "action": "cry"}]
+                }
+              ]
+            }
+            ```
+        """.trimIndent()
+        val parsed = StoryAndJsonEngine.parseJsonToProject(raw, AspectRatio.RATIO_9_16)
+        assertEquals(VideoMode.ANIMATION_3D, parsed.mode)
+        assertEquals(2, parsed.sceneCount)
+
+        val withSfx = com.example.engine.SoundEffectsEngine.attachAutoSfx(parsed)
+        assertTrue(withSfx.cartoonScenes[0].sfxTags.isNotEmpty())
+        assertTrue(com.example.engine.SoundEffectsEngine.hasActiveSfx(withSfx))
+
+        // Render smoke test across all 8 3D environments
+        val bmp = android.graphics.Bitmap.createBitmap(360, 640, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val envs = listOf("village", "city", "bedroom", "living_room", "office", "mosque", "graveyard", "park_sunset")
+        val demo3D = ProjectDocument(
+            title = "3D Smoke",
+            mode = VideoMode.ANIMATION_3D,
+            aspectRatio = AspectRatio.RATIO_9_16,
+            cartoonScenes = envs.mapIndexed { i, bg ->
+                CartoonScene(
+                    bgId = bg,
+                    speaker = if (i % 2 == 0) "Rafi" else "Mina",
+                    text = "Testing 3D $bg scene",
+                    actors = listOf(
+                        ActorSpec("rafi", "Rafi", 0.35f, 0.88f, action = CharacterAction.WALK),
+                        ActorSpec("mina", "Mina", 0.65f, 0.86f, action = CharacterAction.TALK, facingLeft = true)
+                    )
+                )
+            }
+        )
+        envs.indices.forEach { i ->
+            MotionXRenderer.drawFrame(canvas, 360, 640, demo3D, i * 4.0f + 1.2f)
+        }
+        bmp.recycle()
+    }
 }
 

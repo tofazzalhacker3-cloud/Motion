@@ -33,7 +33,23 @@ enum class AspectRatio(
 
 enum class VideoMode(val title: String) {
     CARTOON_2D("2D Cartoon Story"),
-    TEXT_MOTION("Kinetic Text Motion")
+    ANIMATION_3D("3D Animation Studio"),
+    TEXT_MOTION("Kinetic Text Motion");
+
+    val isSceneBased: Boolean get() = this == CARTOON_2D || this == ANIMATION_3D
+}
+
+enum class CartesiaVoiceCategory(val id: String, val label: String, val hint: String) {
+    BOY("boy", "Boy", "Child / Kid male voice"),
+    GIRL("girl", "Girl", "Girl / Woman / Mother voice"),
+    YOUNG("young", "Young", "Young man / Narrator voice"),
+    OLD("old", "Old", "Elder / Grandfather / Father voice"),
+    GHOST("ghost", "Ghost", "Horror / Spirit / Demon eerie voice");
+
+    companion object {
+        fun fromId(raw: String?): CartesiaVoiceCategory =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: YOUNG
+    }
 }
 
 enum class CharacterEmotion(
@@ -663,10 +679,10 @@ data class ProjectDocument(
 ) {
     val totalDurationSec: Float
         get() = when (mode) {
-            VideoMode.CARTOON_2D -> cartoonScenes.sumOf { it.durationSec.toDouble() }.toFloat().coerceAtLeast(1f)
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> cartoonScenes.sumOf { it.durationSec.toDouble() }.toFloat().coerceAtLeast(1f)
             VideoMode.TEXT_MOTION -> textMotionScenes.sumOf { it.durationSec.toDouble() }.toFloat().coerceAtLeast(1f)
         }
 
     val sceneCount: Int
-        get() = if (mode == VideoMode.CARTOON_2D) cartoonScenes.size else textMotionScenes.size
+        get() = if (mode.isSceneBased) cartoonScenes.size else textMotionScenes.size
 }

@@ -89,7 +89,7 @@ object StoryAndJsonEngine {
      */
     fun buildCleanVoiceoverScript(project: ProjectDocument): String {
         val rawLines = when (project.mode) {
-            VideoMode.CARTOON_2D -> project.cartoonScenes
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.cartoonScenes
                 .filter { !it.isTitleCard }
                 .map { it.spokenLine }
             VideoMode.TEXT_MOTION -> project.textMotionScenes
@@ -140,7 +140,7 @@ object StoryAndJsonEngine {
         val entries = mutableListOf<VoiceoverInputEntry>()
         var cursor = 0f
         when (project.mode) {
-            VideoMode.CARTOON_2D -> {
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> {
                 project.cartoonScenes.forEach { sc ->
                     val dur = sc.durationSec.coerceAtLeast(0.4f)
                     if (!sc.isTitleCard && sc.spokenLine.isNotBlank()) {
@@ -408,16 +408,21 @@ object StoryAndJsonEngine {
             ?: throw IllegalArgumentException("JSON must include a 'scenes' array.")
         require(scenesArray.length() > 0) { "'scenes' array cannot be empty." }
 
+        val modeHint = rootObj.optString("mode").ifBlank { rootObj.optString("style") }.trim().lowercase()
+        val is3D = modeHint == "3d" || modeHint == "animation_3d" || modeHint == "3d_animation" ||
+            modeHint.contains("3d") || rootObj.optBoolean("is3D", false)
+
         // Check if this is a Text Motion JSON (has "theme" or scene "type" matching motion blocks)
         val firstScene = scenesArray.optJSONObject(0)
-        val isTextMotion = rootObj.has("theme") ||
-            (firstScene != null && firstScene.has("type") && !firstScene.has("actors") && !firstScene.has("bg"))
+        val isTextMotion = !is3D && (rootObj.has("theme") ||
+            (firstScene != null && firstScene.has("type") && !firstScene.has("actors") && !firstScene.has("bg")))
 
         if (isTextMotion) {
             return parseTextMotionJson(rootObj, scenesArray, fallbackRatio)
         }
 
-        return parseCartoonJson(rootObj, scenesArray, fallbackRatio)
+        val doc = parseCartoonJson(rootObj, scenesArray, fallbackRatio)
+        return if (is3D) doc.copy(mode = VideoMode.ANIMATION_3D) else doc
     }
 
     private fun parseTextMotionJson(
@@ -1470,13 +1475,176 @@ object StoryAndJsonEngine {
 
     fun computeDurationPlan(durationMinutes: Float, mode: VideoMode): DurationPlan {
         val totalSec = (durationMinutes.coerceIn(0.5f, 15f) * 60f).roundToInt()
-        val avgSec = if (mode == VideoMode.CARTOON_2D) 4.4f else 3.8f
+        val avgSec = if (mode.isSceneBased) 4.4f else 3.8f
         val idealScenes = (totalSec / avgSec).roundToInt().coerceIn(6, 210)
         val minScenes = (idealScenes - maxOf(1, (idealScenes * 0.08f).roundToInt())).coerceAtLeast(5)
         val maxScenes = (idealScenes + maxOf(1, (idealScenes * 0.08f).roundToInt())).coerceAtMost(215)
-        val words = ((totalSec / 60f) * if (mode == VideoMode.CARTOON_2D) 115f else 125f).roundToInt()
+        val words = ((totalSec / 60f) * if (mode.isSceneBased) 115f else 125f).roundToInt()
         val lbl = if (totalSec < 60) "${totalSec} sec" else if (totalSec % 60 == 0) "${totalSec / 60} min" else String.format("%.1f min", durationMinutes)
         return DurationPlan(totalSec, minScenes, maxScenes, avgSec, words, lbl)
+    }
+
+    fun build3DAiPrompt(
+        topic: String,
+        ratio: AspectRatio = AspectRatio.RATIO_9_16,
+        durationMinutes: Float = 1.0f,
+        languageMode: String = "Auto"
+    ): String {
+        val cleanTopic = topic.trim().ifBlank { "A heartwarming village moral story with realistic 3D characters" }
+        val useBangla = languageMode.equals("Bangla", true) ||
+            (languageMode.equals("Auto", true) && detectLanguage(cleanTopic) != DetectedLanguage.ENGLISH)
+        val plan = computeDurationPlan(durationMinutes, VideoMode.ANIMATION_3D)
+        val charList = MotionXCatalog.characters.joinToString(", ") { "${it.id}(${it.name})" }
+        return buildString {
+            appendLine("You are a 3D Animation Director creating a JSON-to-3D video project for MotionX Studio.")
+            appendLine()
+            appendLine("## OUTPUT RULES")
+            appendLine("- Return ONLY a single fenced Markdown JSON block (```json ... ```).")
+            appendLine("- Set \"mode\": \"3d\" at the root.")
+            appendLine("- Target duration: ${plan.label} (${plan.sceneCountMin}–${plan.sceneCountMax} scenes, ~${plan.approxWords} spoken words).")
+            appendLine("- Aspect ratio: \"${ratio.label}\".")
+            appendLine("- Language: ${if (useBangla) "Natural conversational Bangla dialogue" else "Natural English dialogue"}.")
+            appendLine()
+            appendLine("## SUPPORTED 3D ENVIRONMENTS (`bg`)")
+            appendLine("village, city, bedroom, living_room, office, mosque, graveyard, park_sunset")
+            appendLine()
+            appendLine("## SUPPORTED 3D ACTIONS (`action`)")
+            appendLine("idle, walk, run, talk, cry, point, wave, sit, jump, pray")
+            appendLine()
+            appendLine("## SUPPORTED EMOTIONS (`emotion`)")
+            appendLine("normal, happy, sad, angry, fear, surprise, worried, excited, emotional")
+            appendLine()
+            appendLine("## SUPPORTED CHARACTERS (`id`)")
+            appendLine(charList)
+            appendLine()
+            appendLine("## JSON SCHEMA")
+            appendLine("```json")
+            appendLine("{")
+            appendLine("  \"title\": \"Story Title\",")
+            appendLine("  \"mode\": \"3d\",")
+            appendLine("  \"aspect_ratio\": \"${ratio.label}\",")
+            appendLine("  \"scenes\": [")
+            appendLine("    {")
+            appendLine("      \"bg\": \"village\",")
+            appendLine("      \"shot\": \"wide\",")
+            appendLine("      \"move\": \"zoom_in\",")
+            appendLine("      \"duration\": 4.5,")
+            appendLine("      \"speaker\": \"Rafi\",")
+            appendLine("      \"emotion\": \"happy\",")
+            appendLine("      \"text\": \"Short subtitle dialogue\",")
+            appendLine("      \"actors\": [")
+            appendLine("        { \"id\": \"rafi\", \"x\": 0.36, \"y\": 0.88, \"action\": \"walk\", \"facingLeft\": false },")
+            appendLine("        { \"id\": \"mina\", \"x\": 0.66, \"y\": 0.86, \"action\": \"talk\", \"facingLeft\": true }")
+            appendLine("      ]")
+            appendLine("    }")
+            appendLine("  ]")
+            appendLine("}")
+            appendLine("```")
+            appendLine()
+            appendLine("## TOPIC")
+            appendLine(cleanTopic)
+        }
+    }
+
+    fun build3DDemoProject(templateIndex: Int = 0, ratio: AspectRatio = AspectRatio.RATIO_9_16): ProjectDocument {
+        val baseScenes = when (templateIndex % 3) {
+            1 -> listOf(
+                CartoonScene(
+                    bgId = "city", cameraShot = CameraShot.WIDE, cameraMove = CameraMove.PAN,
+                    durationSec = 4.5f, speaker = "Narrator", emotion = CharacterEmotion.NORMAL,
+                    text = "সকালের শহরে সুমন নতুন স্বপ্নের খোঁজে হাঁটছিল।",
+                    actors = listOf(ActorSpec("sumon", "Sumon", 0.34f, 0.90f, action = CharacterAction.WALK))
+                ),
+                CartoonScene(
+                    bgId = "office", cameraShot = CameraShot.MEDIUM, cameraMove = CameraMove.ZOOM_IN,
+                    durationSec = 4.5f, speaker = "Manager", emotion = CharacterEmotion.NORMAL,
+                    text = "আপনার সততা দেখে আমরা আপনাকে কাজটি দিতে চাই।",
+                    actors = listOf(
+                        ActorSpec("sumon", "Sumon", 0.34f, 0.88f, action = CharacterAction.IDLE),
+                        ActorSpec("baba", "Baba", 0.68f, 0.86f, action = CharacterAction.TALK, facingLeft = true)
+                    )
+                ),
+                CartoonScene(
+                    bgId = "park_sunset", cameraShot = CameraShot.WIDE, cameraMove = CameraMove.ZOOM_OUT,
+                    durationSec = 5.0f, speaker = "Sumon", emotion = CharacterEmotion.HAPPY,
+                    text = "আলহামদুলিল্লাহ! পরিশ্রম কখনো বৃথা যায় না।",
+                    actors = listOf(ActorSpec("sumon", "Sumon", 0.50f, 0.88f, action = CharacterAction.WAVE))
+                )
+            )
+            2 -> listOf(
+                CartoonScene(
+                    bgId = "mosque", cameraShot = CameraShot.WIDE, cameraMove = CameraMove.ZOOM_IN,
+                    durationSec = 4.5f, speaker = "Imam", emotion = CharacterEmotion.NORMAL,
+                    text = "মানুষ চলে যায়, কিন্তু তার ভালো কাজ বেঁচে থাকে।",
+                    actors = listOf(ActorSpec("dada", "Dada", 0.50f, 0.88f, action = CharacterAction.PRAY))
+                ),
+                CartoonScene(
+                    bgId = "graveyard", cameraShot = CameraShot.MEDIUM, cameraMove = CameraMove.STILL,
+                    durationSec = 4.5f, speaker = "Rafi", emotion = CharacterEmotion.SAD,
+                    timeOfDay = TimeOfDay.NIGHT,
+                    text = "দাদু, আমি আপনার কথাগুলো কখনো ভুলব না।",
+                    actors = listOf(ActorSpec("rafi", "Rafi", 0.45f, 0.88f, action = CharacterAction.CRY))
+                ),
+                CartoonScene(
+                    bgId = "bedroom", cameraShot = CameraShot.MEDIUM, cameraMove = CameraMove.ZOOM_IN,
+                    durationSec = 4.5f, speaker = "Ma", emotion = CharacterEmotion.EMOTIONAL,
+                    text = "চলো, সবার জন্য দোয়া করে ঘুমাই।",
+                    actors = listOf(
+                        ActorSpec("ma", "Ma", 0.36f, 0.86f, action = CharacterAction.TALK),
+                        ActorSpec("rafi", "Rafi", 0.66f, 0.88f, action = CharacterAction.IDLE, facingLeft = true)
+                    )
+                )
+            )
+            else -> listOf(
+                CartoonScene(
+                    bgId = "village", cameraShot = CameraShot.WIDE, cameraMove = CameraMove.ZOOM_IN,
+                    durationSec = 4.5f, speaker = "Narrator", emotion = CharacterEmotion.HAPPY,
+                    text = "সবুজ গ্রামের সকালে রাফি আর মিনা স্কুলে যাচ্ছিল।",
+                    actors = listOf(
+                        ActorSpec("rafi", "Rafi", 0.34f, 0.90f, action = CharacterAction.WALK),
+                        ActorSpec("mina", "Mina", 0.62f, 0.88f, action = CharacterAction.WALK)
+                    )
+                ),
+                CartoonScene(
+                    bgId = "village", cameraShot = CameraShot.MEDIUM, cameraMove = CameraMove.STILL,
+                    durationSec = 4.5f, speaker = "Dada", emotion = CharacterEmotion.NORMAL,
+                    text = "সৎ মানুষের পাশে সবাই থাকে, মনে রেখো।",
+                    actors = listOf(
+                        ActorSpec("dada", "Dada", 0.32f, 0.86f, action = CharacterAction.TALK),
+                        ActorSpec("rafi", "Rafi", 0.66f, 0.88f, action = CharacterAction.IDLE, facingLeft = true)
+                    )
+                ),
+                CartoonScene(
+                    bgId = "living_room", cameraShot = CameraShot.MEDIUM, cameraMove = CameraMove.ZOOM_IN,
+                    durationSec = 4.5f, speaker = "Ma", emotion = CharacterEmotion.HAPPY,
+                    text = "আজ তোমরা খুব ভালো কাজ করেছো!",
+                    actors = listOf(
+                        ActorSpec("ma", "Ma", 0.35f, 0.86f, action = CharacterAction.TALK),
+                        ActorSpec("mina", "Mina", 0.65f, 0.88f, action = CharacterAction.WAVE, facingLeft = true)
+                    )
+                ),
+                CartoonScene(
+                    bgId = "park_sunset", cameraShot = CameraShot.WIDE, cameraMove = CameraMove.ZOOM_OUT,
+                    durationSec = 4.8f, speaker = "Rafi", emotion = CharacterEmotion.EXCITED,
+                    text = "চল, সূর্যাস্তের আগে বাড়ি দৌড়ে যাই!",
+                    actors = listOf(
+                        ActorSpec("rafi", "Rafi", 0.38f, 0.90f, action = CharacterAction.RUN),
+                        ActorSpec("mina", "Mina", 0.62f, 0.88f, action = CharacterAction.RUN)
+                    )
+                )
+            )
+        }
+        val title = when (templateIndex % 3) {
+            1 -> "3D City Dream Story"
+            2 -> "3D Mosque & Memory"
+            else -> "3D Village Morning"
+        }
+        return ProjectDocument(
+            title = title,
+            mode = VideoMode.ANIMATION_3D,
+            aspectRatio = ratio,
+            cartoonScenes = baseScenes
+        )
     }
 
     fun buildCartoonAiPrompt(
@@ -1651,7 +1819,7 @@ object StoryAndJsonEngine {
         root.put("createdAt", project.createdAt)
         root.put("updatedAt", project.updatedAt)
 
-        if (project.mode == VideoMode.CARTOON_2D) {
+        if (project.mode.isSceneBased) {
             val arr = JSONArray()
             project.cartoonScenes.forEach { sc ->
                 val o = JSONObject()
@@ -1775,7 +1943,7 @@ object StoryAndJsonEngine {
 
     fun buildSrtSubtitles(project: ProjectDocument): String {
         val entries: List<Pair<Float, String>> = when (project.mode) {
-            VideoMode.CARTOON_2D -> project.cartoonScenes.map { it.durationSec to it.text }
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.cartoonScenes.map { it.durationSec to it.text }
             VideoMode.TEXT_MOTION -> project.textMotionScenes.map { it.durationSec to it.subtitle.ifBlank { it.title } }
         }
         val sb = StringBuilder()

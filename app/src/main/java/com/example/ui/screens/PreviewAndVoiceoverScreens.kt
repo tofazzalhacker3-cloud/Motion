@@ -76,7 +76,7 @@ fun PreviewStudioScreen(
 
     val sceneBoundaries = remember(project) {
         val total = project.totalDurationSec.coerceAtLeast(1f)
-        val durations = if (project.mode == VideoMode.CARTOON_2D) {
+        val durations = if (project.mode.isSceneBased) {
             project.cartoonScenes.map { it.durationSec }
         } else {
             project.textMotionScenes.map { it.durationSec }
@@ -166,11 +166,11 @@ fun PreviewStudioScreen(
                 itemsIndexed(
                     items = (0 until count).toList(),
                     key = { idx, _ ->
-                        if (project.mode == VideoMode.CARTOON_2D) "c_${project.cartoonScenes[idx].id}"
+                        if (project.mode.isSceneBased) "c_${project.cartoonScenes[idx].id}"
                         else "m_${project.textMotionScenes[idx].id}"
                     }
                 ) { idx, _ ->
-                    val label = if (project.mode == VideoMode.CARTOON_2D) {
+                    val label = if (project.mode.isSceneBased) {
                         val sc = project.cartoonScenes[idx]
                         if (sc.isTitleCard) "Title" else "#${idx + 1} ${sc.speaker}"
                     } else {
@@ -240,7 +240,7 @@ fun PreviewStudioScreen(
         }
 
         // 4. SCENE EDITOR & UNDO
-        if (project.mode == VideoMode.CARTOON_2D && project.cartoonScenes.isNotEmpty()) {
+        if (project.mode.isSceneBased && project.cartoonScenes.isNotEmpty()) {
             item {
                 val safeIdx = selectedIdx.coerceIn(0, project.cartoonScenes.lastIndex)
                 val sc = project.cartoonScenes[safeIdx]

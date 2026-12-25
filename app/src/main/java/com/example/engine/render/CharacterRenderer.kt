@@ -64,14 +64,23 @@ internal object CharacterRenderer {
             lineTo(x1 - nx * r1, y1 - ny * r1)
             close()
         }
+        // Seamless two-pass capsule: full outer border first, then clean solid interior fill
+        // so knees/elbows/shoulders never show broken black notch seams.
+        val outPad = outlineW * 0.55f
+        val outPath = Path().apply {
+            moveTo(x1 + nx * (r1 + outPad), y1 + ny * (r1 + outPad))
+            lineTo(x2 + nx * (r2 + outPad), y2 + ny * (r2 + outPad))
+            lineTo(x2 - nx * (r2 + outPad), y2 - ny * (r2 + outPad))
+            lineTo(x1 - nx * (r1 + outPad), y1 - ny * (r1 + outPad))
+            close()
+        }
+        fillPaint.color = outColor
+        canvas.drawPath(outPath, fillPaint)
+        canvas.drawCircle(x1, y1, r1 + outPad, fillPaint)
+        canvas.drawCircle(x2, y2, r2 + outPad, fillPaint)
+
         fillPaint.color = fillColor
         canvas.drawPath(path, fillPaint)
-        strokePaint.color = outColor
-        strokePaint.strokeWidth = outlineW
-        canvas.drawPath(path, strokePaint)
-
-        // Smooth rounded joint caps
-        fillPaint.color = fillColor
         canvas.drawCircle(x1, y1, r1, fillPaint)
         canvas.drawCircle(x2, y2, r2, fillPaint)
     }
@@ -206,16 +215,16 @@ internal object CharacterRenderer {
                 val cs = cos(phase)
                 val passL = max(0f, cs)
                 val passR = max(0f, -cs)
-                // Negative knee bends keep knees anatomically bending backward (-X when facing right)
-                val knL = -passL * 0.56f - max(0f, -sw) * 0.16f - 0.04f
-                val knR = -passR * 0.56f - max(0f, sw) * 0.16f - 0.04f
+                // Negative knee bends keep knees bending backward anatomically (-X when facing right)
+                val knL = -passL * 0.56f - max(0f, -sw) * 0.14f - 0.03f
+                val knR = -passR * 0.56f - max(0f, sw) * 0.14f - 0.03f
                 PoseRig(
                     legL = (sw * 0.44f) to knL,
                     legR = (-sw * 0.44f) to knR,
-                    armL = (-sw * 0.42f + gesture * 0.35f) to (0.28f + max(0f, -sw) * 0.28f + abs(gesture) * 0.35f),
-                    armR = (sw * 0.42f - gesture * 0.35f) to (0.28f + max(0f, sw) * 0.28f + abs(gesture) * 0.35f),
-                    bob = -abs(cs) * 4.5f,
-                    lean = 0.045f
+                    armL = (-sw * 0.40f + abs(gesture) * 0.25f) to (0.28f + max(0f, -sw) * 0.24f + abs(gesture) * 0.28f),
+                    armR = (sw * 0.40f + abs(gesture) * 0.25f) to (0.28f + max(0f, sw) * 0.24f + abs(gesture) * 0.28f),
+                    bob = -abs(cs) * 4.0f,
+                    lean = 0.05f
                 )
             }
             CharacterAction.RUN -> {
@@ -225,13 +234,13 @@ internal object CharacterRenderer {
                 val passL = max(0f, cs)
                 val passR = max(0f, -cs)
                 PoseRig(
-                    legL = (sw * 0.72f) to (-passL * 0.85f - max(0f, -sw) * 0.35f - 0.12f),
-                    legR = (-sw * 0.72f) to (-passR * 0.85f - max(0f, sw) * 0.35f - 0.12f),
-                    armL = (-sw * 0.82f) to 1.05f,
-                    armR = (sw * 0.82f) to 1.05f,
-                    bob = -abs(cs) * 6f,
+                    legL = (sw * 0.72f) to (-passL * 0.86f - max(0f, -sw) * 0.30f - 0.09f),
+                    legR = (-sw * 0.72f) to (-passR * 0.86f - max(0f, sw) * 0.30f - 0.09f),
+                    armL = (-sw * 0.80f) to 1.05f,
+                    armR = (sw * 0.80f) to 1.05f,
+                    bob = -abs(cs) * 5.2f,
                     lean = 0.15f,
-                    airLift = max(0f, abs(sw) - 0.35f) * 18f
+                    airLift = max(0f, abs(sw) - 0.38f) * 18f
                 )
             }
             CharacterAction.JUMP -> {
@@ -248,16 +257,16 @@ internal object CharacterRenderer {
             CharacterAction.SIT -> PoseRig(
                 legL = 1.48f to -1.45f,
                 legR = 1.42f to -1.42f,
-                armL = (0.35f + gesture * 0.4f) to (-0.85f + gesture),
-                armR = (-0.25f - gesture * 0.3f) to -0.65f,
+                armL = (0.32f + abs(gesture) * 0.35f) to (0.82f + gesture * 0.45f),
+                armR = (0.24f + abs(gesture) * 0.30f) to (0.68f - gesture * 0.45f),
                 bob = br * 0.5f,
                 sitChair = true
             )
             CharacterAction.EAT -> PoseRig(
                 legL = 1.45f to -1.42f,
                 legR = 1.40f to -1.40f,
-                armL = 0.35f to -0.95f,
-                armR = (-0.55f + sin(t * 5.2f) * 0.22f) to (-1.45f + sin(t * 5.2f) * 0.35f),
+                armL = 0.38f to 0.92f,
+                armR = (0.58f + sin(t * 5.2f) * 0.18f) to (1.42f + sin(t * 5.2f) * 0.25f),
                 bob = br * 0.5f,
                 holdPlate = true,
                 sitChair = true
@@ -266,9 +275,9 @@ internal object CharacterRenderer {
                 val sip = (sin(t * 2.8f) * 0.5f + 0.5f)
                 PoseRig(
                     legL = 0.04f to -0.02f,
-                    legR = -0.04f to 0.02f,
-                    armL = 0.14f to -0.22f,
-                    armR = (-0.42f - sip * 0.35f) to (-1.25f - sip * 0.55f),
+                    legR = -0.04f to -0.01f,
+                    armL = 0.08f to 0.18f,
+                    armR = (0.48f + sip * 0.32f) to (1.18f + sip * 0.52f),
                     bob = br,
                     headTilt = -sip * 0.08f,
                     holdCup = true
@@ -277,8 +286,8 @@ internal object CharacterRenderer {
             CharacterAction.WRITE -> PoseRig(
                 legL = 1.45f to -1.45f,
                 legR = 1.40f to -1.40f,
-                armL = 0.42f to -1.05f,
-                armR = (-0.45f + sin(t * 8f) * 0.08f) to (-1.15f + cos(t * 9f) * 0.1f),
+                armL = 0.44f to 1.02f,
+                armR = (0.48f + sin(t * 8f) * 0.06f) to (1.08f + cos(t * 9f) * 0.08f),
                 bob = br * 0.5f,
                 lean = 0.06f,
                 headTilt = 0.08f,
@@ -288,11 +297,11 @@ internal object CharacterRenderer {
             CharacterAction.LAUGH -> {
                 val shk = sin(t * 14f)
                 PoseRig(
-                    legL = 0.08f to -0.04f,
-                    legR = -0.08f to 0.04f,
-                    armL = (0.35f + shk * 0.08f) to -1.15f,
-                    armR = (-0.35f - shk * 0.08f) to 1.15f,
-                    bob = shk * 4f,
+                    legL = 0.06f to -0.02f,
+                    legR = -0.06f to -0.01f,
+                    armL = (0.30f + shk * 0.06f) to 1.05f,
+                    armR = (0.24f - shk * 0.06f) to 1.12f,
+                    bob = shk * 3.5f,
                     lean = -0.06f,
                     headTilt = -0.10f + shk * 0.03f
                 )
@@ -300,38 +309,38 @@ internal object CharacterRenderer {
             CharacterAction.CRY -> {
                 val sob = sin(t * 7f)
                 PoseRig(
-                    legL = 0.03f to -0.02f,
-                    legR = -0.03f to 0.02f,
-                    armL = (0.45f + sob * 0.04f) to -1.75f,
-                    armR = (-0.45f - sob * 0.04f) to 1.75f,
+                    legL = 0.04f to -0.02f,
+                    legR = -0.04f to -0.01f,
+                    armL = (0.60f + sob * 0.04f) to 1.66f,
+                    armR = (0.54f - sob * 0.04f) to 1.72f,
                     bob = abs(sob) * 3f,
                     lean = 0.08f,
                     headTilt = 0.12f
                 )
             }
             CharacterAction.THINK -> PoseRig(
-                legL = 0.05f to -0.03f,
-                legR = -0.05f to 0.03f,
-                armL = 0.25f to -1.25f,
-                armR = -0.45f to -1.72f,
+                legL = 0.04f to -0.02f,
+                legR = -0.04f to -0.01f,
+                armL = 0.24f to 1.18f,
+                armR = 0.46f to 1.68f,
                 bob = br,
                 headTilt = 0.08f
             )
             CharacterAction.POINT -> PoseRig(
-                legL = 0.06f to -0.03f,
-                legR = -0.06f to 0.03f,
-                armL = 0.18f to -0.25f,
-                armR = (-1.45f + gesture * 0.15f) to -0.12f,
+                legL = 0.05f to -0.02f,
+                legR = -0.05f to -0.01f,
+                armL = 0.08f to 0.24f,
+                armR = (1.42f + gesture * 0.15f) to 0.10f,
                 bob = br,
                 lean = 0.04f
             )
             CharacterAction.WAVE -> {
                 val wv = sin(t * 9.5f)
                 PoseRig(
-                    legL = 0.05f to -0.02f,
-                    legR = -0.05f to 0.02f,
-                    armL = 0.15f to -0.22f,
-                    armR = -2.25f to (wv * 0.55f),
+                    legL = 0.04f to -0.02f,
+                    legR = -0.04f to -0.01f,
+                    armL = 0.08f to 0.20f,
+                    armR = 2.22f to (wv * 0.55f),
                     bob = br,
                     headTilt = -0.05f
                 )
@@ -339,11 +348,11 @@ internal object CharacterRenderer {
             CharacterAction.CLAP -> {
                 val cl = abs(sin(t * 11f))
                 PoseRig(
-                    legL = 0.05f to -0.02f,
-                    legR = -0.05f to 0.02f,
-                    armL = (0.42f - cl * 0.18f) to (-1.15f + cl * 0.2f),
-                    armR = (-0.42f + cl * 0.18f) to (1.15f - cl * 0.2f),
-                    bob = -cl * 4f
+                    legL = 0.04f to -0.02f,
+                    legR = -0.04f to -0.01f,
+                    armL = (0.44f + cl * 0.14f) to (1.12f - cl * 0.16f),
+                    armR = (0.38f + cl * 0.14f) to (1.18f - cl * 0.16f),
+                    bob = -cl * 3.5f
                 )
             }
             CharacterAction.SHOCK -> PoseRig(
@@ -359,33 +368,33 @@ internal object CharacterRenderer {
                 val fl = sin(t * 8.5f)
                 PoseRig(
                     legL = 0.04f to -0.02f,
-                    legR = -0.04f to 0.02f,
-                    armL = 0.42f to -1.10f,
-                    armR = (-0.46f + fl * 0.16f) to (-1.18f + fl * 0.22f),
+                    legR = -0.04f to -0.01f,
+                    armL = 0.44f to 1.05f,
+                    armR = (0.48f + fl * 0.14f) to (1.14f + fl * 0.18f),
                     bob = br,
                     headTilt = 0.06f,
                     holdCash = true
                 )
             }
             CharacterAction.HIPS -> PoseRig(
-                legL = 0.10f to -0.03f,
-                legR = -0.10f to 0.03f,
-                armL = 0.65f to -1.15f,
-                armR = -0.65f to 1.15f,
+                legL = 0.08f to -0.02f,
+                legR = -0.08f to -0.01f,
+                armL = -0.52f to 1.15f,
+                armR = 0.52f to -1.15f,
                 bob = br
             )
             CharacterAction.CROSSED -> PoseRig(
-                legL = 0.06f to -0.02f,
-                legR = -0.06f to 0.02f,
-                armL = 0.48f to -1.25f,
-                armR = -0.48f to 1.25f,
+                legL = 0.05f to -0.02f,
+                legR = -0.05f to -0.01f,
+                armL = 0.44f to 1.25f,
+                armR = 0.36f to 1.32f,
                 bob = br
             )
             CharacterAction.KNEEL, CharacterAction.BEG -> PoseRig(
                 legL = 1.15f to -2.15f,
                 legR = 1.15f to -2.15f,
-                armL = (0.48f + sin(t * 5f) * 0.08f) to -1.35f,
-                armR = (-0.48f - sin(t * 5f) * 0.08f) to 1.35f,
+                armL = (0.50f + sin(t * 5f) * 0.06f) to 1.32f,
+                armR = (0.46f - sin(t * 5f) * 0.06f) to 1.36f,
                 bob = sin(t * 5f) * 3f,
                 lean = 0.10f,
                 headTilt = 0.10f
@@ -395,41 +404,41 @@ internal object CharacterRenderer {
                 PoseRig(
                     legL = (0.45f + cl * 0.35f) to (-0.65f - cl * 0.3f),
                     legR = (0.45f - cl * 0.35f) to (-0.65f + cl * 0.3f),
-                    armL = (1.85f + cl * 0.45f) to -0.4f,
-                    armR = (-1.85f + cl * 0.45f) to 0.4f,
+                    armL = (1.85f + cl * 0.45f) to 0.4f,
+                    armR = (1.85f - cl * 0.45f) to 0.4f,
                     bob = cl * 6f,
                     airLift = 8f
                 )
             }
             CharacterAction.PRAY -> PoseRig(
-                legL = 0.03f to -0.02f,
-                legR = -0.03f to 0.02f,
-                armL = 0.55f to -1.45f,
-                armR = -0.55f to 1.45f,
+                legL = 0.04f to -0.02f,
+                legR = -0.04f to -0.01f,
+                armL = 0.56f to 1.34f,
+                armR = 0.52f to 1.38f,
                 bob = br * 0.6f,
                 headTilt = 0.08f
             )
             CharacterAction.BLESS -> PoseRig(
                 legL = 0.04f to -0.02f,
-                legR = -0.04f to 0.02f,
-                armL = 0.18f to -0.25f,
-                armR = -1.25f to -0.35f,
+                legR = -0.04f to -0.01f,
+                armL = 0.12f to 0.22f,
+                armR = 1.25f to 0.32f,
                 bob = br,
                 headTilt = -0.04f
             )
             CharacterAction.HUG -> PoseRig(
-                legL = 0.06f to -0.02f,
-                legR = -0.06f to 0.02f,
-                armL = 0.95f to -0.45f,
-                armR = -0.95f to 0.45f,
+                legL = 0.05f to -0.02f,
+                legR = -0.05f to -0.01f,
+                armL = 0.92f to 0.45f,
+                armR = 0.88f to 0.48f,
                 bob = br,
                 lean = 0.06f
             )
             CharacterAction.HANDSHAKE, CharacterAction.GIVE -> PoseRig(
-                legL = 0.05f to -0.02f,
-                legR = -0.05f to 0.02f,
-                armL = 0.18f to -0.22f,
-                armR = (-0.98f + sin(t * 7f) * 0.08f) to (-0.25f + sin(t * 7f) * 0.1f),
+                legL = 0.04f to -0.02f,
+                legR = -0.04f to -0.01f,
+                armL = 0.12f to 0.22f,
+                armR = (0.98f + sin(t * 7f) * 0.07f) to (0.28f + sin(t * 7f) * 0.08f),
                 bob = br,
                 lean = 0.04f,
                 holdGift = (action == CharacterAction.GIVE)
@@ -437,25 +446,25 @@ internal object CharacterRenderer {
             CharacterAction.CROUCH -> PoseRig(
                 legL = 0.85f to -1.35f,
                 legR = 0.85f to -1.35f,
-                armL = 0.35f to -0.45f,
-                armR = -0.35f to 0.45f,
+                armL = 0.35f to 0.45f,
+                armR = 0.30f to 0.48f,
                 bob = br,
-                lean = 0.16f
+                lean = 0.14f
             )
             CharacterAction.PHONE -> PoseRig(
                 legL = 0.04f to -0.02f,
-                legR = -0.04f to 0.02f,
-                armL = 0.18f to -0.22f,
-                armR = -0.58f to -1.82f,
+                legR = -0.04f to -0.01f,
+                armL = 0.12f to 0.22f,
+                armR = 0.62f to 1.72f,
                 bob = br,
                 headTilt = 0.06f,
                 holdPhone = true
             )
             CharacterAction.CARRY -> PoseRig(
-                legL = 0.06f to -0.02f,
-                legR = -0.06f to 0.02f,
-                armL = 0.65f to -0.85f,
-                armR = -0.65f to 0.85f,
+                legL = 0.05f to -0.02f,
+                legR = -0.05f to -0.01f,
+                armL = 0.65f to 0.85f,
+                armR = 0.62f to 0.88f,
                 bob = br,
                 lean = -0.03f,
                 holdCrate = true
@@ -463,12 +472,12 @@ internal object CharacterRenderer {
             CharacterAction.WORK -> {
                 val wk = sin(t * 6.5f)
                 PoseRig(
-                    legL = 0.08f to -0.03f,
-                    legR = -0.08f to 0.03f,
-                    armL = (0.55f + wk * 0.3f) to (-0.95f + wk * 0.2f),
-                    armR = (-0.55f + wk * 0.3f) to (0.95f - wk * 0.2f),
-                    bob = abs(wk) * 4f,
-                    lean = 0.07f
+                    legL = 0.06f to -0.02f,
+                    legR = -0.06f to -0.01f,
+                    armL = (0.55f + wk * 0.26f) to (0.92f + wk * 0.18f),
+                    armR = (0.52f - wk * 0.26f) to (0.95f - wk * 0.18f),
+                    bob = abs(wk) * 3.5f,
+                    lean = 0.06f
                 )
             }
             CharacterAction.SLEEP -> PoseRig(
@@ -523,19 +532,19 @@ internal object CharacterRenderer {
                 }
             }
             CharacterAction.TALK -> PoseRig(
-                legL = 0.07f to -0.05f,
-                legR = -0.05f to -0.04f,
-                armL = (0.14f + gesture * 0.55f) to (0.38f + abs(gesture) * 0.95f),
-                armR = (0.06f - gesture * 0.65f) to (0.48f + abs(gesture) * 1.12f),
-                bob = br * 0.8f - abs(gesture) * 2.2f,
+                legL = 0.04f to -0.02f,
+                legR = -0.04f to -0.01f,
+                armL = (0.18f + abs(gesture) * 0.55f) to (0.52f + gesture * 0.65f),
+                armR = (0.24f + abs(gesture) * 0.65f) to (0.64f - gesture * 0.72f),
+                bob = br * 0.6f - abs(gesture) * 1.8f,
                 headTilt = sin(t * 3.8f) * 0.05f
             )
             CharacterAction.IDLE -> PoseRig(
-                legL = 0.07f to -0.05f,
-                legR = -0.05f to -0.04f,
-                armL = (0.10f + gesture * 0.35f) to (0.24f + abs(gesture) * 0.45f),
-                armR = (-0.06f - gesture * 0.35f) to (0.22f + abs(gesture) * 0.45f),
-                bob = br * 0.85f,
+                legL = 0.04f to -0.02f,
+                legR = -0.04f to -0.01f,
+                armL = (0.09f + abs(gesture) * 0.28f) to (0.22f + abs(gesture) * 0.35f),
+                armR = (0.06f + abs(gesture) * 0.28f) to (0.20f + abs(gesture) * 0.35f),
+                bob = br * 0.75f,
                 headTilt = if (emotion == CharacterEmotion.SAD) 0.09f else sin(t * 1.4f + seed) * 0.02f
             )
         }
@@ -632,7 +641,6 @@ internal object CharacterRenderer {
 
         canvas.save()
         canvas.translate(0f, rootY)
-        canvas.rotate((pose.lean * 180f / PI).toFloat(), 0f, baseHipY)
 
         val hipY = baseHipY
         val shY = hipY - torsoH + torsoBreathY
@@ -656,13 +664,7 @@ internal object CharacterRenderer {
         val isSkirtOutfit = outfit in setOf(OutfitKind.SAREE, OutfitKind.SALWAR, OutfitKind.FROCK, OutfitKind.DRESS)
         val isLungi = outfit == OutfitKind.LUNGI
 
-        // 1. BACK ARM (Left arm)
-        val sleeveCol = shadeColor(shirt, -0.04f)
-        drawLimb(canvas, shL.x, shL.y, elbL.x, elbL.y, 24f * build, 20f * build, sleeveCol, outCol, outW)
-        drawLimb(canvas, elbL.x, elbL.y, handL.x, handL.y, 19f * build, 15f * build, skin, outCol, outW)
-        drawCirc(canvas, handL.x, handL.y, 10f * build, skin, outCol, 2.2f)
-
-        // 2. LEGS
+        // 1. LEGS (drawn OUTSIDE torso lean rotation so planted feet stay 100% locked to groundY!)
         val legUpperCol = when {
             isLungi -> skin
             isSkirtOutfit -> shadeColor(pants, -0.04f)
@@ -672,15 +674,29 @@ internal object CharacterRenderer {
             isLungi || outfit == OutfitKind.FROCK || outfit == OutfitKind.DRESS -> skin
             else -> pants
         }
+        val lowestAnkY = max(ankL.y, ankR.y)
+        val lPlanted = (lowestAnkY - ankL.y) < 5f && isGrounded
+        val rPlanted = (lowestAnkY - ankR.y) < 5f && isGrounded
+
         // Left leg
         drawLimb(canvas, hipL.x, hipL.y, knL.x, knL.y, 28f * build, 23f * build, shadeColor(legUpperCol, -0.06f), outCol, outW)
         drawLimb(canvas, knL.x, knL.y, ankL.x, ankL.y, 22f * build, 17f * build, shadeColor(legLowerCol, -0.05f), outCol, outW)
-        drawShoe(canvas, ankL, shoeCol, outCol, build, pose.legL.first + pose.legL.second)
+        drawShoe(canvas, ankL, shoeCol, outCol, build, if (lPlanted) 0f else pose.legL.first + pose.legL.second)
 
         // Right leg
         drawLimb(canvas, hipR.x, hipR.y, knR.x, knR.y, 28f * build, 23f * build, legUpperCol, outCol, outW)
         drawLimb(canvas, knR.x, knR.y, ankR.x, ankR.y, 22f * build, 17f * build, legLowerCol, outCol, outW)
-        drawShoe(canvas, ankR, shoeCol, outCol, build, pose.legR.first + pose.legR.second)
+        drawShoe(canvas, ankR, shoeCol, outCol, build, if (rPlanted) 0f else pose.legR.first + pose.legR.second)
+
+        // Upper-body pivot: lean rotates ONLY torso/arms/neck/head around the hips (zero foot slip!)
+        canvas.save()
+        canvas.rotate((pose.lean * 180f / PI).toFloat(), 0f, hipY)
+
+        // 2. BACK ARM (Left arm)
+        val sleeveCol = shadeColor(shirt, -0.04f)
+        drawLimb(canvas, shL.x, shL.y, elbL.x, elbL.y, 24f * build, 20f * build, sleeveCol, outCol, outW)
+        drawLimb(canvas, elbL.x, elbL.y, handL.x, handL.y, 19f * build, 15f * build, skin, outCol, outW)
+        drawCirc(canvas, handL.x, handL.y, 10f * build, skin, outCol, 2.2f)
 
         // Dynamic fabric sway/spread tied to stride leg angles so skirts/lungis follow walking legs naturally
         val strideSpread = abs(pose.legL.first - pose.legR.first) * 44f
@@ -936,8 +952,9 @@ internal object CharacterRenderer {
             drawCirc(canvas, handR.x, handR.y, 22f, Color.argb(85, 253, 224, 71))
         }
 
-        canvas.restore()
-        canvas.restore()
+        canvas.restore() // upper-body lean pivot
+        canvas.restore() // root translation
+        canvas.restore() // stage scale/translate
     }
 
     private fun drawShoe(

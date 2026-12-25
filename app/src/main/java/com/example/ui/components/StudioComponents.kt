@@ -599,6 +599,7 @@ fun StudioDrawerContent(
 
             val items = listOf(
                 Triple(StudioRoute.HOME, Icons.Outlined.Home, "Studio Desk"),
+                Triple(StudioRoute.CREATE_3D, Icons.Outlined.ViewInAr, "3D Animation"),
                 Triple(StudioRoute.STOCK_LIBRARY, Icons.Outlined.CollectionsBookmark, "Stock Library"),
                 Triple(StudioRoute.CATEGORY_STUDIO, Icons.Outlined.Category, "Genre & Twist"),
                 Triple(StudioRoute.CHARACTER_DESIGNER, Icons.Outlined.Face, "Character Rig"),

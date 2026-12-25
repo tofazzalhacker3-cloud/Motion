@@ -29,6 +29,7 @@ enum class StudioRoute(val title: String) {
     HOME("MotionX Studio"),
     STORY_QUICK("Story to Video"),
     CREATE_2D("2D Story Builder"),
+    CREATE_3D("3D Animation Studio"),
     TEXT_MOTION("Kinetic Text Motion"),
     AUDIO_TO_VIDEO("Audio to Video"),
     JSON_VIDEO("JSON to Video"),
@@ -259,7 +260,7 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
 
     private fun speakSceneAt(proj: ProjectDocument, idx: Int) {
         when (proj.mode) {
-            VideoMode.CARTOON_2D -> {
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> {
                 val sc = proj.cartoonScenes.getOrNull(idx) ?: return
                 if (sc.spokenLine.isNotBlank()) {
                     audioEngine.speakLineWithEmotion(
@@ -350,7 +351,7 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         val proj = _project.value
         updateProject { p ->
             when (p.mode) {
-                VideoMode.CARTOON_2D -> {
+                VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> {
                     val sc = p.cartoonScenes.getOrNull(sceneIdx) ?: return@updateProject p
                     val autoTags = com.example.engine.SoundEffectsEngine.detectCartoonSceneSfx(sc, p.timeOfDay)
                     val updatedOverrides = updateOverrideList(sc.sfxTags, autoTags, tag, p.autoSfx)
@@ -369,7 +370,7 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         val activeAfter = when (_project.value.mode) {
-            VideoMode.CARTOON_2D -> _project.value.cartoonScenes.getOrNull(sceneIdx)?.let {
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> _project.value.cartoonScenes.getOrNull(sceneIdx)?.let {
                 com.example.engine.SoundEffectsEngine.effectiveSfxForCartoonScene(it, _project.value)
             }.orEmpty()
             VideoMode.TEXT_MOTION -> _project.value.textMotionScenes.getOrNull(sceneIdx)?.let {
@@ -889,18 +890,29 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isSynthesizingVoice.value = true
             val proj = _project.value
+            val cfg = settings.value
             val clean = StoryAndJsonEngine.buildCleanVoiceoverScript(proj)
-            if (StoryAndJsonEngine.containsBanglaScript(clean) && !audioEngine.isBanglaTtsAvailable()) {
+            if (cfg.isCartesiaReady) {
+                showToast("Generating Cartesia AI voices (Boy/Girl/Young/Old/Ghost)...")
+            } else if (StoryAndJsonEngine.containsBanglaScript(clean) && !audioEngine.isBanglaTtsAvailable()) {
                 showToast("Synthesizing Bangla voiceover (verify Android Bangla TTS voice if silent)")
             } else {
                 showToast("Generating emotion-paced slower voiceover...")
             }
-            val wav = audioEngine.synthesizeProjectVoiceoverWav(proj)
+            var statusNote: String? = null
+            val wav = audioEngine.synthesizeProjectVoiceoverWav(
+                project = proj,
+                cartesiaSettings = cfg,
+                customCharacters = customCharacters.value,
+                onStatus = { statusNote = it }
+            )
             _isSynthesizingVoice.value = false
             if (wav != null && wav.exists()) {
-                attachAudioFile(wav, "Emotion Voiceover (Slower)")
+                val label = if (cfg.isCartesiaReady) "Cartesia AI Multi-Voice" else "Emotion Voiceover (Slower)"
+                attachAudioFile(wav, label)
+                statusNote?.let { showToast(it) }
             } else {
-                showToast("Device TTS voice engine unavailable")
+                showToast(statusNote ?: "Voice engine unavailable")
             }
         }
     }
@@ -914,7 +926,10 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isSynthesizingVoice.value = true
             val proj = _project.value
-            if (StoryAndJsonEngine.containsBanglaScript(rawText) && !audioEngine.isBanglaTtsAvailable()) {
+            val cfg = settings.value
+            if (cfg.isCartesiaReady) {
+                showToast("Generating Cartesia AI voiceover...")
+            } else if (StoryAndJsonEngine.containsBanglaScript(rawText) && !audioEngine.isBanglaTtsAvailable()) {
                 showToast("Synthesizing Bangla script (verify Android Bangla TTS voice if silent)")
             } else {
                 showToast("Synthesizing custom emotion voiceover...")
@@ -923,11 +938,13 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
                 rawText = rawText,
                 baseSpeed = proj.voiceoverSpeed,
                 basePitch = proj.voicePitch,
-                preset = proj.voiceTonePreset
+                preset = proj.voiceTonePreset,
+                cartesiaSettings = cfg
             )
             _isSynthesizingVoice.value = false
             if (wav != null && wav.exists()) {
-                attachAudioFile(wav, "Custom Voiceover (Slower)")
+                val label = if (cfg.isCartesiaReady) "Cartesia AI Custom Voice" else "Custom Voiceover (Slower)"
+                attachAudioFile(wav, label)
             } else {
                 showToast("Could not synthesize audio for this script")
             }
@@ -997,9 +1014,12 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
                 var audioFile = proj.audioPath?.let { File(it) }?.takeIf { it.exists() }
                 if (audioFile == null && proj.voiceoverEnabled) {
                     _exportStatus.value = "Synthesizing slower emotional voiceover..."
-                    audioFile = audioEngine.synthesizeProjectVoiceoverWav(proj) { p ->
-                        _exportProgress.value = p * 0.25f
-                    }
+                    audioFile = audioEngine.synthesizeProjectVoiceoverWav(
+                        project = proj,
+                        cartesiaSettings = settings.value,
+                        customCharacters = customCharacters.value,
+                        onProgress = { p -> _exportProgress.value = p * 0.25f }
+                    )
                 }
                 val saved = Mp4VideoExporter.exportProjectToMp4(
                     context = getApplication(),
@@ -1117,6 +1137,107 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
     fun setDefaultVoiceover(v: Boolean) = viewModelScope.launch { repo.setDefaultVoiceover(v) }
     fun setDefaultRatio(r: AspectRatio) = viewModelScope.launch { repo.setDefaultRatio(r) }
     fun setDefaultVoiceSpeed(s: Float) = viewModelScope.launch { repo.setDefaultVoiceSpeed(s) }
+
+    // -------------------------------------------------------------------------
+    // 3D ANIMATION STUDIO HELPERS
+    // -------------------------------------------------------------------------
+
+    fun load3DDemo(templateIndex: Int, ratio: AspectRatio = settings.value.defaultRatio) {
+        pause()
+        val demo = StoryAndJsonEngine.build3DDemoProject(templateIndex, ratio)
+        _project.value = SoundEffectsEngine.attachAutoSfx(demo)
+        _playTimeSec.value = 0f
+        _selectedSceneIdx.value = 0
+        _audioAnalysis.value = null
+        _lastExportedMp4.value = null
+        showToast("Loaded ${demo.title}")
+        navigateTo(StudioRoute.PREVIEW)
+        play()
+    }
+
+    fun build3DFromJson(rawJson: String, fallbackRatio: AspectRatio = settings.value.defaultRatio): String? {
+        return try {
+            val parsed = StoryAndJsonEngine.parseJsonToProject(rawJson, fallbackRatio)
+            val forced3D = if (parsed.mode == VideoMode.TEXT_MOTION) {
+                throw IllegalArgumentException("This looks like a Text Motion JSON. Use \"mode\": \"3d\" with scene actors.")
+            } else {
+                parsed.copy(mode = VideoMode.ANIMATION_3D)
+            }
+            pause()
+            _project.value = SoundEffectsEngine.attachAutoSfx(forced3D)
+            _playTimeSec.value = 0f
+            _selectedSceneIdx.value = 0
+            _audioAnalysis.value = null
+            _lastExportedMp4.value = null
+            showToast("Built ${forced3D.sceneCount} 3D scenes!")
+            navigateTo(StudioRoute.PREVIEW)
+            play()
+            null
+        } catch (e: Exception) {
+            e.message ?: "Invalid 3D JSON"
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // CARTESIA AI TTS CONFIGURATION & AUTO VOICE ASSIGNMENT
+    // -------------------------------------------------------------------------
+
+    private val _isCartesiaBusy = MutableStateFlow(false)
+    val isCartesiaBusy: StateFlow<Boolean> = _isCartesiaBusy.asStateFlow()
+
+    fun setCartesiaEnabled(enabled: Boolean) = viewModelScope.launch { repo.setCartesiaEnabled(enabled) }
+    fun setCartesiaApiKey(key: String) = viewModelScope.launch { repo.setCartesiaApiKey(key) }
+    fun setCartesiaBaseUrl(url: String) = viewModelScope.launch { repo.setCartesiaBaseUrl(url) }
+    fun setCartesiaModelId(modelId: String) = viewModelScope.launch { repo.setCartesiaModelId(modelId) }
+    fun setCartesiaApiVersion(version: String) = viewModelScope.launch { repo.setCartesiaApiVersion(version) }
+    fun setCartesiaVoiceId(cat: CartesiaVoiceCategory, voiceId: String) =
+        viewModelScope.launch { repo.setCartesiaVoiceId(cat, voiceId) }
+
+    fun autoFetchAndAssignCartesiaVoices() {
+        if (_isCartesiaBusy.value) return
+        val cfg = settings.value
+        if (cfg.cartesiaApiKey.isBlank()) {
+            showToast("Enter your Cartesia API key first")
+            return
+        }
+        viewModelScope.launch {
+            _isCartesiaBusy.value = true
+            showToast("Fetching voices from Cartesia...")
+            val res = CartesiaTtsEngine.fetchVoices(cfg)
+            res.onSuccess { voices ->
+                val assigned = CartesiaTtsEngine.autoAssignVoiceCategories(voices)
+                if (assigned.isNotEmpty()) {
+                    repo.applyCartesiaVoiceMap(assigned)
+                    showToast("Auto-assigned ${assigned.size}/5 voices (Boy, Girl, Young, Old, Ghost)")
+                } else {
+                    showToast("No voices found in your Cartesia account")
+                }
+            }.onFailure { err ->
+                showToast(err.message ?: "Could not fetch Cartesia voices")
+            }
+            _isCartesiaBusy.value = false
+        }
+    }
+
+    fun previewCartesiaVoice(category: CartesiaVoiceCategory) {
+        if (_isCartesiaBusy.value) return
+        val cfg = settings.value
+        if (cfg.cartesiaApiKey.isBlank()) {
+            showToast("Add your Cartesia API key to test ${category.label} voice")
+            return
+        }
+        viewModelScope.launch {
+            _isCartesiaBusy.value = true
+            val res = audioEngine.synthesizeCartesiaPreviewWav(cfg, category)
+            res.onSuccess { wav ->
+                audioEngine.playAudioFile(wav.absolutePath, 0f, 1.0f)
+                showToast("Playing ${category.label} Cartesia voice")
+            }.onFailure { err ->
+                showToast(err.message ?: "Preview failed")
+            }
+            _isCartesiaBusy.value = false
+        }
+    }
 
     override fun onCleared() {
         super.onCleared()

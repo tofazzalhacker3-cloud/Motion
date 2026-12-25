@@ -9,6 +9,7 @@ import com.example.engine.render.BackgroundRenderer
 import com.example.engine.render.CharacterRenderer
 import com.example.engine.render.MotionGraphicsRenderer
 import com.example.engine.render.RenderPrimitives
+import com.example.engine.render.Scene3DRenderer
 import com.example.engine.render.TextMotionRenderer
 import com.example.model.*
 import kotlin.math.cos
@@ -23,7 +24,7 @@ object MotionXRenderer {
 
     fun sceneIndexAtTime(project: ProjectDocument, timeSec: Float): Int {
         val durations = when (project.mode) {
-            VideoMode.CARTOON_2D -> project.cartoonScenes.map { it.durationSec }
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.cartoonScenes.map { it.durationSec }
             VideoMode.TEXT_MOTION -> project.textMotionScenes.map { it.durationSec }
         }
         if (durations.isEmpty()) return 0
@@ -37,7 +38,7 @@ object MotionXRenderer {
 
     fun sceneStartTime(project: ProjectDocument, index: Int): Float {
         val durations = when (project.mode) {
-            VideoMode.CARTOON_2D -> project.cartoonScenes.map { it.durationSec }
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.cartoonScenes.map { it.durationSec }
             VideoMode.TEXT_MOTION -> project.textMotionScenes.map { it.durationSec }
         }
         var sum = 0f
@@ -59,6 +60,9 @@ object MotionXRenderer {
         if (width <= 0 || height <= 0) return
         when (project.mode) {
             VideoMode.CARTOON_2D -> drawCartoonFrame(
+                canvas, width.toFloat(), height.toFloat(), project, timeSec, customCharacters, audioAmplitude
+            )
+            VideoMode.ANIMATION_3D -> Scene3DRenderer.drawFrame(
                 canvas, width.toFloat(), height.toFloat(), project, timeSec, customCharacters, audioAmplitude
             )
             VideoMode.TEXT_MOTION -> TextMotionRenderer.drawFrame(

@@ -73,6 +73,7 @@ fun MotionXAppRoot(vm: MotionXViewModel, effectiveDark: Boolean) {
     val settings by vm.settings.collectAsState()
     val savedProjects by vm.savedProjects.collectAsState()
     val toastMsg by vm.toastMessage.collectAsState()
+    val isCartesiaBusy by vm.isCartesiaBusy.collectAsState()
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -152,6 +153,7 @@ fun MotionXAppRoot(vm: MotionXViewModel, effectiveDark: Boolean) {
                             )
                             StudioRoute.STORY_QUICK -> QuickStoryScreen(vm)
                             StudioRoute.CREATE_2D -> Create2DStoryScreen(vm)
+                            StudioRoute.CREATE_3D -> Studio3DScreen(vm)
                             StudioRoute.TEXT_MOTION -> TextMotionStudioScreen(vm)
                             StudioRoute.AUDIO_TO_VIDEO -> AudioToVideoScreen(vm)
                             StudioRoute.JSON_VIDEO -> JsonToVideoScreen(vm)
@@ -166,11 +168,21 @@ fun MotionXAppRoot(vm: MotionXViewModel, effectiveDark: Boolean) {
                             StudioRoute.SETTINGS -> SettingsScreen(
                                 settings = settings,
                                 effectiveDark = effectiveDark,
+                                isCartesiaBusy = isCartesiaBusy,
                                 onSetThemeMode = vm::setThemeMode,
                                 onSetDefaultSubtitles = vm::setDefaultSubtitles,
                                 onSetDefaultVoiceover = vm::setDefaultVoiceover,
                                 onSetDefaultRatio = vm::setDefaultRatio,
-                                onSetDefaultVoiceSpeed = vm::setDefaultVoiceSpeed
+                                onSetDefaultVoiceSpeed = vm::setDefaultVoiceSpeed,
+                                onSetCartesiaEnabled = vm::setCartesiaEnabled,
+                                onSetCartesiaApiKey = vm::setCartesiaApiKey,
+                                onSetCartesiaBaseUrl = vm::setCartesiaBaseUrl,
+                                onSetCartesiaModelId = vm::setCartesiaModelId,
+                                onSetCartesiaApiVersion = vm::setCartesiaApiVersion,
+                                onSetCartesiaVoiceId = vm::setCartesiaVoiceId,
+                                onAutoFetchCartesiaVoices = vm::autoFetchAndAssignCartesiaVoices,
+                                onPreviewCartesiaVoice = vm::previewCartesiaVoice,
+                                onOpenUrl = vm::openExternalUrl
                             )
                             StudioRoute.ALL_FEATURES -> AllFeaturesScreen(onNavigate = { vm.navigateTo(it) })
                             StudioRoute.DEVELOPER -> DeveloperScreen(onOpenGuide = { vm.navigateTo(StudioRoute.GUIDE) })

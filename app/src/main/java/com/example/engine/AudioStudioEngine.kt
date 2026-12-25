@@ -14,6 +14,7 @@ import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.example.data.MotionXCatalog
+import com.example.data.local.StudioSettings
 import com.example.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -153,64 +154,134 @@ class AudioStudioEngine(private val context: Context) {
     }
 
     /**
-     * Synthesizes a complete, emotion-paced, slower voiceover WAV track for the entire project
-     * using Android's TextToSpeech.synthesizeToFile() (auto-switching Bangla/English per line)
-     * and stitches every scene with its exact timeline timing.
+     * Synthesizes a complete, emotion-paced voiceover WAV track for the entire project.
+     * Uses Cartesia AI multi-character voices (Boy/Girl/Young/Old/Ghost) when enabled and
+     * the user's API key is configured, otherwise falls back cleanly to Android TextToSpeech.
      */
     suspend fun synthesizeProjectVoiceoverWav(
         project: ProjectDocument,
-        onProgress: (Float) -> Unit = {}
+        cartesiaSettings: StudioSettings? = null,
+        customCharacters: List<CharacterRig> = emptyList(),
+        onProgress: (Float) -> Unit = {},
+        onStatus: (String) -> Unit = {}
     ): File? = withContext(Dispatchers.IO) {
-        if (!ttsReady) {
+        val useCartesia = cartesiaSettings?.isCartesiaReady == true
+        data class LineJob(
+            val text: String,
+            val speaker: String,
+            val emotion: CharacterEmotion,
+            val durSec: Float,
+            val rig: CharacterRig?
+        )
+
+        val charMap = (customCharacters + MotionXCatalog.characters).associateBy { it.id }
+        val items: List<LineJob> = when (project.mode) {
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.cartoonScenes.map { sc ->
+                val emo = if (sc.emotion == CharacterEmotion.NORMAL) {
+                    StoryAndJsonEngine.detectEmotionExtreme(sc.spokenLine, sc.speaker)
+                } else sc.emotion
+                val speakerActor = sc.actors.firstOrNull {
+                    it.name.equals(sc.speaker, ignoreCase = true) ||
+                        it.id.equals(sc.speaker, ignoreCase = true)
+                } ?: sc.actors.firstOrNull()
+                val rig = speakerActor?.let {
+                    charMap[it.id] ?: MotionXCatalog.characters.firstOrNull { c ->
+                        c.name.equals(it.name, ignoreCase = true)
+                    }
+                }
+                LineJob(StoryAndJsonEngine.cleanSpokenLine(sc.spokenLine), sc.speaker, emo, sc.durationSec, rig)
+            }
+            VideoMode.TEXT_MOTION -> project.textMotionScenes.map { sc ->
+                val emo = if (sc.emotion == CharacterEmotion.NORMAL) {
+                    StoryAndJsonEngine.detectEmotionExtreme(sc.spokenLine)
+                } else sc.emotion
+                LineJob(StoryAndJsonEngine.cleanSpokenLine(sc.spokenLine), "Narrator", emo, sc.durationSec, null)
+            }
+        }
+        if (items.isEmpty()) return@withContext null
+
+        if (!useCartesia && !ttsReady) {
             val ready = suspendCancellableCoroutine<Boolean> { cont ->
                 initTts { ok -> if (cont.isActive) cont.resume(ok) }
             }
             if (!ready) return@withContext null
         }
 
-        val items: List<Triple<String, CharacterEmotion, Float>> = when (project.mode) {
-            VideoMode.CARTOON_2D -> project.cartoonScenes.map {
-                val emo = if (it.emotion == CharacterEmotion.NORMAL) {
-                    StoryAndJsonEngine.detectEmotionExtreme(it.spokenLine, it.speaker)
-                } else it.emotion
-                Triple(StoryAndJsonEngine.cleanSpokenLine(it.spokenLine), emo, it.durationSec)
-            }
-            VideoMode.TEXT_MOTION -> project.textMotionScenes.map {
-                val emo = if (it.emotion == CharacterEmotion.NORMAL) {
-                    StoryAndJsonEngine.detectEmotionExtreme(it.spokenLine)
-                } else it.emotion
-                Triple(StoryAndJsonEngine.cleanSpokenLine(it.spokenLine), emo, it.durationSec)
-            }
-        }
-        if (items.isEmpty()) return@withContext null
-
         val outDir = File(context.filesDir, "audio").apply { mkdirs() }
         val totalSamples = (project.totalDurationSec * SAMPLE_RATE).roundToInt().coerceAtLeast(SAMPLE_RATE)
         val mixBuffer = ShortArray(totalSamples)
-        val engine = tts ?: return@withContext null
-
         var cursorSec = 0f
+        var cartesiaHits = 0
+        var lastError: String? = null
+
         for ((index, item) in items.withIndex()) {
-            val (clean, emotion, durSec) = item
-            if (clean.isNotBlank()) {
-                val tempWav = File(context.cacheDir, "tts_seg_${index}_${System.nanoTime()}.wav")
-                val cleanWords = clean.split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
-                val wps = if (StoryAndJsonEngine.containsBanglaScript(clean)) 2.15f else 2.55f
+            if (item.text.isNotBlank()) {
+                val cleanWords = item.text.split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
+                val wps = if (StoryAndJsonEngine.containsBanglaScript(item.text)) 2.15f else 2.55f
                 val estBaseSec = cleanWords / wps
-                val fitFactor = (estBaseSec / (durSec * 0.88f).coerceAtLeast(0.6f)).coerceIn(0.68f, 1.32f)
-                val emotionRate = project.voiceoverSpeed * emotion.speechRateFactor * project.voiceTonePreset.speedMultiplier
+                val fitFactor = (estBaseSec / (item.durSec * 0.88f).coerceAtLeast(0.6f)).coerceIn(0.68f, 1.32f)
+                val emotionRate = project.voiceoverSpeed * item.emotion.speechRateFactor * project.voiceTonePreset.speedMultiplier
                 val finalRate = (emotionRate * 0.45f + fitFactor * 0.55f).coerceIn(0.55f, 1.38f)
-                val finalPitch = (project.voicePitch * emotion.pitchFactor * project.voiceTonePreset.pitchMultiplier).coerceIn(0.60f, 1.50f)
+                val finalPitch = (project.voicePitch * item.emotion.pitchFactor * project.voiceTonePreset.pitchMultiplier).coerceIn(0.60f, 1.50f)
 
-                selectTtsLanguageForText(engine, clean)
-                engine.setSpeechRate(finalRate)
-                engine.setPitch(finalPitch)
+                var pcm: ShortArray? = null
+                if (useCartesia && cartesiaSettings != null) {
+                    val cat = CartesiaTtsEngine.detectVoiceCategory(
+                        speaker = item.speaker,
+                        rig = item.rig,
+                        emotion = item.emotion,
+                        text = item.text
+                    )
+                    val res = CartesiaTtsEngine.synthesizeLineWavBytes(
+                        settings = cartesiaSettings,
+                        transcript = item.text,
+                        category = cat,
+                        speed = finalRate.coerceIn(0.65f, 1.35f),
+                        volume = 1.05f
+                    )
+                    if (res.wavBytes != null) {
+                        var decoded = CartesiaTtsEngine.decodeWavBytesToMonoPcm(res.wavBytes)
+                        if (cat == CartesiaVoiceCategory.GHOST) {
+                            decoded = CartesiaTtsEngine.applyGhostEffect(decoded, SAMPLE_RATE)
+                        }
+                        if (decoded.isNotEmpty()) {
+                            pcm = decoded
+                            cartesiaHits++
+                        }
+                    } else if (res.error != null) {
+                        lastError = res.error
+                    }
+                }
 
-                val ok = synthesizeSingleToFile(clean, tempWav, "seg_$index")
-                if (ok && tempWav.exists() && tempWav.length() > 44) {
-                    val pcm = readWavAs44100Mono(tempWav)
+                // Fallback to device TTS if Cartesia disabled or a single line failed
+                if (pcm == null) {
+                    if (!ttsReady) {
+                        suspendCancellableCoroutine<Boolean> { cont ->
+                            initTts { ok -> if (cont.isActive) cont.resume(ok) }
+                        }
+                    }
+                    val engine = tts
+                    if (engine != null && ttsReady) {
+                        val tempWav = File(context.cacheDir, "tts_seg_${index}_${System.nanoTime()}.wav")
+                        selectTtsLanguageForText(engine, item.text)
+                        engine.setSpeechRate(finalRate)
+                        engine.setPitch(finalPitch)
+                        val ok = synthesizeSingleToFile(item.text, tempWav, "seg_$index")
+                        if (ok && tempWav.exists() && tempWav.length() > 44) {
+                            val cat = CartesiaTtsEngine.detectVoiceCategory(item.speaker, item.rig, item.emotion, item.text)
+                            var decoded = readWavAs44100Mono(tempWav)
+                            if (cat == CartesiaVoiceCategory.GHOST) {
+                                decoded = CartesiaTtsEngine.applyGhostEffect(decoded, SAMPLE_RATE)
+                            }
+                            pcm = decoded
+                        }
+                        tempWav.delete()
+                    }
+                }
+
+                if (pcm != null && pcm.isNotEmpty()) {
                     val startSample = (cursorSec * SAMPLE_RATE).roundToInt().coerceIn(0, totalSamples - 1)
-                    val maxWritable = (durSec * SAMPLE_RATE).roundToInt().coerceAtMost(totalSamples - startSample)
+                    val maxWritable = (item.durSec * SAMPLE_RATE).roundToInt().coerceAtMost(totalSamples - startSample)
                     val count = min(pcm.size, maxWritable)
                     val clipped = pcm.size > maxWritable
                     val fadeLen = min(count, (0.02f * SAMPLE_RATE).roundToInt())
@@ -221,10 +292,15 @@ class AudioStudioEngine(private val context: Context) {
                         mixBuffer[startSample + s] = (pcm[s] * gain).roundToInt().toShort()
                     }
                 }
-                tempWav.delete()
             }
-            cursorSec += durSec
+            cursorSec += item.durSec
             onProgress((index + 1).toFloat() / items.size.toFloat())
+        }
+
+        if (useCartesia && cartesiaHits == 0 && lastError != null) {
+            onStatus("Cartesia fallback to device TTS ($lastError)")
+        } else if (useCartesia && cartesiaHits > 0) {
+            onStatus("Cartesia AI voiceover ready ($cartesiaHits lines)")
         }
 
         val outFile = File(outDir, "voiceover_${project.id.take(8)}.wav")
@@ -233,16 +309,19 @@ class AudioStudioEngine(private val context: Context) {
     }
 
     /**
-     * Synthesizes raw multi-line Bangla/English voiceover text with per-line extreme emotion & slower delivery.
+     * Synthesizes raw multi-line Bangla/English voiceover text with per-line auto voice category
+     * (Boy/Girl/Young/Old/Ghost) via Cartesia AI when configured, or Android TTS fallback.
      */
     suspend fun synthesizeCustomScriptWav(
         rawText: String,
         baseSpeed: Float = 0.80f,
         basePitch: Float = 1.0f,
         preset: VoiceTonePreset = VoiceTonePreset.WARM_NARRATOR,
+        cartesiaSettings: StudioSettings? = null,
         onProgress: (Float) -> Unit = {}
     ): File? = withContext(Dispatchers.IO) {
-        if (!ttsReady) {
+        val useCartesia = cartesiaSettings?.isCartesiaReady == true
+        if (!useCartesia && !ttsReady) {
             val ready = suspendCancellableCoroutine<Boolean> { cont ->
                 initTts { ok -> if (cont.isActive) cont.resume(ok) }
             }
@@ -250,25 +329,64 @@ class AudioStudioEngine(private val context: Context) {
         }
         val report = StoryAndJsonEngine.analyzeRawVoiceoverText(rawText)
         if (report.lines.isEmpty()) return@withContext null
-        val engine = tts ?: return@withContext null
 
         val pcmSegments = mutableListOf<ShortArray>()
         report.lines.forEachIndexed { idx, line ->
-            val tempWav = File(context.cacheDir, "tts_custom_${idx}_${System.nanoTime()}.wav")
             val finalRate = (baseSpeed * line.emotion.speechRateFactor * preset.speedMultiplier).coerceIn(0.48f, 1.45f)
             val finalPitch = (basePitch * line.emotion.pitchFactor * preset.pitchMultiplier).coerceIn(0.60f, 1.50f)
+            val cat = CartesiaTtsEngine.detectVoiceCategory(
+                speaker = line.speaker,
+                emotion = line.emotion,
+                text = line.spokenText
+            )
 
-            selectTtsLanguageForText(engine, line.spokenText)
-            engine.setSpeechRate(finalRate)
-            engine.setPitch(finalPitch)
+            var pcm: ShortArray? = null
+            if (useCartesia && cartesiaSettings != null) {
+                val res = CartesiaTtsEngine.synthesizeLineWavBytes(
+                    settings = cartesiaSettings,
+                    transcript = line.spokenText,
+                    category = cat,
+                    speed = finalRate.coerceIn(0.65f, 1.35f),
+                    volume = 1.05f
+                )
+                if (res.wavBytes != null) {
+                    var decoded = CartesiaTtsEngine.decodeWavBytesToMonoPcm(res.wavBytes)
+                    if (cat == CartesiaVoiceCategory.GHOST) {
+                        decoded = CartesiaTtsEngine.applyGhostEffect(decoded, SAMPLE_RATE)
+                    }
+                    if (decoded.isNotEmpty()) pcm = decoded
+                }
+            }
 
-            val ok = synthesizeSingleToFile(line.spokenText, tempWav, "custom_$idx")
-            if (ok && tempWav.exists() && tempWav.length() > 44) {
-                pcmSegments.add(readWavAs44100Mono(tempWav))
+            if (pcm == null) {
+                if (!ttsReady) {
+                    suspendCancellableCoroutine<Boolean> { cont ->
+                        initTts { ok -> if (cont.isActive) cont.resume(ok) }
+                    }
+                }
+                val engine = tts
+                if (engine != null && ttsReady) {
+                    val tempWav = File(context.cacheDir, "tts_custom_${idx}_${System.nanoTime()}.wav")
+                    selectTtsLanguageForText(engine, line.spokenText)
+                    engine.setSpeechRate(finalRate)
+                    engine.setPitch(finalPitch)
+                    val ok = synthesizeSingleToFile(line.spokenText, tempWav, "custom_$idx")
+                    if (ok && tempWav.exists() && tempWav.length() > 44) {
+                        var decoded = readWavAs44100Mono(tempWav)
+                        if (cat == CartesiaVoiceCategory.GHOST) {
+                            decoded = CartesiaTtsEngine.applyGhostEffect(decoded, SAMPLE_RATE)
+                        }
+                        pcm = decoded
+                    }
+                    tempWav.delete()
+                }
+            }
+
+            if (pcm != null && pcm.isNotEmpty()) {
+                pcmSegments.add(pcm)
                 val gapSamples = ((line.emotion.pauseAfterMs / 1000f) * SAMPLE_RATE).roundToInt()
                 pcmSegments.add(ShortArray(gapSamples))
             }
-            tempWav.delete()
             onProgress((idx + 1).toFloat() / report.lines.size.toFloat())
         }
         val total = pcmSegments.sumOf { it.size }
@@ -283,6 +401,28 @@ class AudioStudioEngine(private val context: Context) {
         val outFile = File(outDir, "voiceover_custom_${System.currentTimeMillis()}.wav")
         writePcm16Wav(outFile, merged, SAMPLE_RATE)
         outFile
+    }
+
+    suspend fun synthesizeCartesiaPreviewWav(
+        settings: StudioSettings,
+        category: CartesiaVoiceCategory
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val sample = CartesiaTtsEngine.buildPreviewSampleText(category)
+        val res = CartesiaTtsEngine.synthesizeLineWavBytes(settings, sample, category, speed = 1.0f, volume = 1.0f)
+        if (res.wavBytes == null) {
+            return@withContext Result.failure(IllegalStateException(res.error ?: "Preview failed"))
+        }
+        var pcm = CartesiaTtsEngine.decodeWavBytesToMonoPcm(res.wavBytes)
+        if (pcm.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Empty WAV decoded"))
+        }
+        if (category == CartesiaVoiceCategory.GHOST) {
+            pcm = CartesiaTtsEngine.applyGhostEffect(pcm, SAMPLE_RATE)
+        }
+        val outDir = File(context.cacheDir, "cartesia_preview").apply { mkdirs() }
+        val outFile = File(outDir, "preview_${category.id}.wav")
+        writePcm16Wav(outFile, pcm, SAMPLE_RATE)
+        Result.success(outFile)
     }
 
     private suspend fun synthesizeSingleToFile(text: String, file: File, utteranceId: String): Boolean =
@@ -1120,7 +1260,7 @@ class AudioStudioEngine(private val context: Context) {
     ): ProjectDocument {
         val totalDur = analysis.durationSec.coerceAtLeast(0.5f)
         return when (project.mode) {
-            VideoMode.CARTOON_2D -> {
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> {
                 val scenes = project.cartoonScenes
                 if (scenes.isEmpty()) {
                     return project.copy(audioPath = wavPath, audioName = wavName, audioOffsetSec = 0f)

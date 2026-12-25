@@ -88,4 +88,14 @@ class MotionXRepository(
     suspend fun setDefaultVoiceover(enabled: Boolean) = settingsStore.setDefaultVoiceover(enabled)
     suspend fun setDefaultRatio(ratio: AspectRatio) = settingsStore.setDefaultRatio(ratio)
     suspend fun setDefaultVoiceSpeed(speed: Float) = settingsStore.setDefaultVoiceSpeed(speed)
+
+    suspend fun setCartesiaEnabled(enabled: Boolean) = settingsStore.setCartesiaEnabled(enabled)
+    suspend fun setCartesiaApiKey(key: String) = settingsStore.setCartesiaApiKey(key)
+    suspend fun setCartesiaBaseUrl(url: String) = settingsStore.setCartesiaBaseUrl(url)
+    suspend fun setCartesiaModelId(modelId: String) = settingsStore.setCartesiaModelId(modelId)
+    suspend fun setCartesiaApiVersion(version: String) = settingsStore.setCartesiaApiVersion(version)
+    suspend fun setCartesiaVoiceId(category: CartesiaVoiceCategory, voiceId: String) =
+        settingsStore.setCartesiaVoiceId(category, voiceId)
+    suspend fun applyCartesiaVoiceMap(map: Map<CartesiaVoiceCategory, String>) =
+        settingsStore.applyCartesiaVoiceMap(map)
 }

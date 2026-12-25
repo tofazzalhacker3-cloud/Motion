@@ -26,13 +26,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.data.MotionXCatalog
 import com.example.data.local.AppThemeMode
+import com.example.data.local.CartesiaDefaults
 import com.example.data.local.StudioSettings
 import com.example.model.AspectRatio
+import com.example.model.CartesiaVoiceCategory
 import com.example.model.ProjectDocument
 import com.example.model.StockStoryTemplate
 import com.example.model.VideoMode
@@ -147,6 +151,15 @@ fun HomeDashboardScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                EngineSpotlightCard(
+                    tag = "MODE C · NEW",
+                    title = "3D Animation Studio",
+                    subtitle = "JSON-to-3D · Shadows, walk, run, face & Cartesia voices",
+                    icon = Icons.Outlined.ViewInAr,
+                    onClick = { onNavigate(StudioRoute.CREATE_3D) },
+                    testTag = "tile_create_3d",
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 
@@ -304,7 +317,11 @@ fun HomeDashboardScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = if (tpl.mode == VideoMode.CARTOON_2D) "2D CARTOON" else "TEXT MOTION",
+                                    text = when (tpl.mode) {
+                                        VideoMode.CARTOON_2D -> "2D CARTOON"
+                                        VideoMode.ANIMATION_3D -> "3D ANIMATION"
+                                        VideoMode.TEXT_MOTION -> "TEXT MOTION"
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -511,6 +528,7 @@ fun AllFeaturesScreen(
         "Create Video" to listOf(
             Triple("Story to Video", Icons.Outlined.AutoFixHigh, StudioRoute.STORY_QUICK),
             Triple("2D Story Builder", Icons.Outlined.Movie, StudioRoute.CREATE_2D),
+            Triple("3D Animation Studio", Icons.Outlined.ViewInAr, StudioRoute.CREATE_3D),
             Triple("Kinetic Text Motion", Icons.Outlined.TextFields, StudioRoute.TEXT_MOTION),
             Triple("JSON to Video", Icons.Outlined.DataObject, StudioRoute.JSON_VIDEO),
             Triple("Audio to Video", Icons.Outlined.GraphicEq, StudioRoute.AUDIO_TO_VIDEO),
@@ -680,11 +698,21 @@ fun GuideScreen(
 fun SettingsScreen(
     settings: StudioSettings,
     effectiveDark: Boolean,
+    isCartesiaBusy: Boolean = false,
     onSetThemeMode: (AppThemeMode) -> Unit,
     onSetDefaultSubtitles: (Boolean) -> Unit,
     onSetDefaultVoiceover: (Boolean) -> Unit,
     onSetDefaultRatio: (AspectRatio) -> Unit,
     onSetDefaultVoiceSpeed: (Float) -> Unit,
+    onSetCartesiaEnabled: (Boolean) -> Unit = {},
+    onSetCartesiaApiKey: (String) -> Unit = {},
+    onSetCartesiaBaseUrl: (String) -> Unit = {},
+    onSetCartesiaModelId: (String) -> Unit = {},
+    onSetCartesiaApiVersion: (String) -> Unit = {},
+    onSetCartesiaVoiceId: (CartesiaVoiceCategory, String) -> Unit = { _, _ -> },
+    onAutoFetchCartesiaVoices: () -> Unit = {},
+    onPreviewCartesiaVoice: (CartesiaVoiceCategory) -> Unit = {},
+    onOpenUrl: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -773,6 +801,178 @@ fun SettingsScreen(
             StudioCard {
                 Text("Default Aspect Ratio", style = MaterialTheme.typography.titleMedium)
                 RatioSelectorRow(selected = settings.defaultRatio, onSelect = onSetDefaultRatio)
+            }
+        }
+
+        item(key = "cartesia_ai") {
+            CartesiaSettingsCard(
+                settings = settings,
+                isBusy = isCartesiaBusy,
+                onSetEnabled = onSetCartesiaEnabled,
+                onSetApiKey = onSetCartesiaApiKey,
+                onSetBaseUrl = onSetCartesiaBaseUrl,
+                onSetModelId = onSetCartesiaModelId,
+                onSetApiVersion = onSetCartesiaApiVersion,
+                onSetVoiceId = onSetCartesiaVoiceId,
+                onAutoFetchVoices = onAutoFetchCartesiaVoices,
+                onPreviewVoice = onPreviewCartesiaVoice,
+                onOpenUrl = onOpenUrl
+            )
+        }
+    }
+}
+
+@Composable
+private fun CartesiaSettingsCard(
+    settings: StudioSettings,
+    isBusy: Boolean,
+    onSetEnabled: (Boolean) -> Unit,
+    onSetApiKey: (String) -> Unit,
+    onSetBaseUrl: (String) -> Unit,
+    onSetModelId: (String) -> Unit,
+    onSetApiVersion: (String) -> Unit,
+    onSetVoiceId: (CartesiaVoiceCategory, String) -> Unit,
+    onAutoFetchVoices: () -> Unit,
+    onPreviewVoice: (CartesiaVoiceCategory) -> Unit,
+    onOpenUrl: (String) -> Unit
+) {
+    var apiKeyVisible by remember { mutableStateOf(false) }
+
+    StudioCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "CARTESIA AI VOICE ENGINE",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text("Multi-Character AI Voices", style = MaterialTheme.typography.titleMedium)
+            }
+            Text(
+                if (settings.isCartesiaReady) "READY" else "SETUP",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                color = if (settings.isCartesiaReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        SettingSwitchRow(
+            title = "Use Cartesia AI for Voiceover",
+            subtitle = "Auto-assigns Boy, Girl, Young, Old & Ghost voices per scene",
+            checked = settings.cartesiaEnabled,
+            onCheckedChange = onSetEnabled
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Endpoint URL + clickable Cartesia console URL
+        OutlinedTextField(
+            value = settings.cartesiaBaseUrl,
+            onValueChange = onSetBaseUrl,
+            label = { Text("Cartesia TTS Endpoint URL") },
+            placeholder = { Text(CartesiaDefaults.ENDPOINT_URL) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("cartesia_url_input")
+        )
+        TextButton(
+            onClick = { onOpenUrl(CartesiaDefaults.CONSOLE_URL) },
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+        ) {
+            Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(StudioSpace.xs))
+            Text("Open Cartesia Console (play.cartesia.ai)")
+        }
+
+        // User-supplied API Key (never hardcoded!)
+        OutlinedTextField(
+            value = settings.cartesiaApiKey,
+            onValueChange = onSetApiKey,
+            label = { Text("Your Cartesia API Key (X-API-Key)") },
+            placeholder = { Text("Enter your own sk_car_... key") },
+            singleLine = true,
+            visualTransformation = if (apiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
+                    Icon(
+                        imageVector = if (apiKeyVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        contentDescription = if (apiKeyVisible) "Hide API key" else "Show API key"
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth().testTag("cartesia_api_key_input")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(StudioSpace.xs)
+        ) {
+            OutlinedTextField(
+                value = settings.cartesiaModelId,
+                onValueChange = onSetModelId,
+                label = { Text("Model ID") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = settings.cartesiaApiVersion,
+                onValueChange = onSetApiVersion,
+                label = { Text("API Version") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        OutlinedButton(
+            onClick = onAutoFetchVoices,
+            enabled = !isBusy && settings.cartesiaApiKey.isNotBlank(),
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("cartesia_autofetch_btn")
+        ) {
+            if (isBusy) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+            Spacer(Modifier.width(StudioSpace.xs))
+            Text("Auto-Fetch & Assign 5 Voices")
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text("Auto-Attached Character Voice IDs", style = MaterialTheme.typography.titleSmall)
+
+        CartesiaVoiceCategory.entries.forEach { cat ->
+            val currentVal = when (cat) {
+                CartesiaVoiceCategory.BOY -> settings.cartesiaVoiceBoy
+                CartesiaVoiceCategory.GIRL -> settings.cartesiaVoiceGirl
+                CartesiaVoiceCategory.YOUNG -> settings.cartesiaVoiceYoung
+                CartesiaVoiceCategory.OLD -> settings.cartesiaVoiceOld
+                CartesiaVoiceCategory.GHOST -> settings.cartesiaVoiceGhost
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(StudioSpace.xs),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = currentVal,
+                    onValueChange = { onSetVoiceId(cat, it) },
+                    label = { Text("${cat.label} — ${cat.hint}") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("cartesia_voice_${cat.id}")
+                )
+                IconButton(
+                    onClick = { onPreviewVoice(cat) },
+                    enabled = !isBusy && settings.cartesiaApiKey.isNotBlank(),
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("cartesia_test_${cat.id}")
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = "Test ${cat.label} voice")
+                }
             }
         }
     }

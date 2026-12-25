@@ -412,7 +412,7 @@ object SoundEffectsEngine {
     fun attachAutoSfx(project: ProjectDocument): ProjectDocument {
         if (!project.autoSfx) return project
         return when (project.mode) {
-            VideoMode.CARTOON_2D -> project.copy(
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.copy(
                 cartoonScenes = project.cartoonScenes.map { sc ->
                     if (sc.sfxTags.isNotEmpty()) sc
                     else sc.copy(sfxTags = detectCartoonSceneSfx(sc, project.timeOfDay).map { it.id })
@@ -1158,7 +1158,7 @@ object SoundEffectsEngine {
         var cursorSec = 0f
 
         when (project.mode) {
-            VideoMode.CARTOON_2D -> {
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> {
                 project.cartoonScenes.forEachIndexed { idx, sc ->
                     val dur = sc.durationSec.coerceAtLeast(0.5f)
                     val sceneStart = (cursorSec * SAMPLE_RATE).roundToInt()
@@ -1369,14 +1369,14 @@ object SoundEffectsEngine {
     fun hasActiveSfx(project: ProjectDocument): Boolean {
         if (!project.sfxEnabled || project.sfxVolume <= 0.01f) return false
         return when (project.mode) {
-            VideoMode.CARTOON_2D -> project.cartoonScenes.any { effectiveSfxForCartoonScene(it, project).isNotEmpty() }
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.cartoonScenes.any { effectiveSfxForCartoonScene(it, project).isNotEmpty() }
             VideoMode.TEXT_MOTION -> project.textMotionScenes.any { effectiveSfxForTextMotionScene(it, project).isNotEmpty() }
         }
     }
 
     fun buildSfxCacheKey(project: ProjectDocument): String {
         val sceneSig = when (project.mode) {
-            VideoMode.CARTOON_2D -> project.cartoonScenes.joinToString("|") {
+            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.cartoonScenes.joinToString("|") {
                 "${it.id}:${(it.durationSec * 100).roundToInt()}:${it.bgId}:${it.timeOfDay.name}:${it.emotion.name}:${it.animals.joinToString(",")}:${it.vehicles.joinToString(",")}:${it.actors.joinToString(",") { a -> a.action.name }}:${it.sfxTags.joinToString(",")}:${it.text.hashCode()}"
             }
             VideoMode.TEXT_MOTION -> project.textMotionScenes.joinToString("|") {
