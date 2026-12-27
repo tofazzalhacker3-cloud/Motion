@@ -130,8 +130,35 @@ object SoundEffectsEngine {
 
     private var activePreviewTrack: AudioTrack? = null
 
+    private fun isWordCharUnicode(c: Char): Boolean =
+        c.isLetterOrDigit() || Character.getType(c) in setOf(
+            Character.NON_SPACING_MARK.toInt(),
+            Character.COMBINING_SPACING_MARK.toInt(),
+            Character.ENCLOSING_MARK.toInt()
+        )
+
     private fun containsAny(text: String, vararg keys: String): Boolean =
-        keys.any { text.contains(it, ignoreCase = true) }
+        keys.any { key ->
+            if (' ' !in key && key.length <= 5) {
+                var searchFrom = 0
+                var matched = false
+                while (searchFrom <= text.length - key.length) {
+                    val idx = text.indexOf(key, searchFrom, ignoreCase = true)
+                    if (idx < 0) break
+                    val beforeOk = idx == 0 || !isWordCharUnicode(text[idx - 1])
+                    val afterIdx = idx + key.length
+                    val afterOk = afterIdx >= text.length || !isWordCharUnicode(text[afterIdx])
+                    if (beforeOk && afterOk) {
+                        matched = true
+                        break
+                    }
+                    searchFrom = idx + 1
+                }
+                matched
+            } else {
+                text.contains(key, ignoreCase = true)
+            }
+        }
 
     // -------------------------------------------------------------------------
     // 1. ULTRA-ACCURATE AUTO-DETECTION (2D CARTOON + KINETIC TEXT MOTION)
@@ -170,7 +197,8 @@ object SoundEffectsEngine {
         val isOutdoorNature = bg in setOf("village", "village_road", "courtyard", "farm", "field", "paddy", "forest", "jungle", "garden", "park", "hill", "mountain", "mango", "orchard", "playground", "meadow", "pond", "river", "riverbank", "lake", "beach")
         val isMorningOrDay = tod in setOf(TimeOfDay.DAWN, TimeOfDay.DAY, TimeOfDay.SUNSET)
         if ((isOutdoorNature && isMorningOrDay && !result.contains(SfxTag.RAIN)) ||
-            containsAny(combined, "bird", "birds", "sparrow", "crow", "cuckoo", "morning", "পাখি", "কোকিল", "কাক", "ভোর", "সকাল")
+            containsAny(combined, "bird", "birds", "sparrow", "crow", "cuckoo", "পাখি", "কোকিল", "কাক") ||
+            (isMorningOrDay && containsAny(combined, "morning", "ভোর", "সকাল"))
         ) {
             result.add(SfxTag.BIRDS)
         }
@@ -179,10 +207,13 @@ object SoundEffectsEngine {
         ) {
             result.add(SfxTag.RIVER)
         }
-        if (bg in setOf("city", "street", "road", "highway", "bazaar", "market", "station", "bus_stand", "traffic", "town") ||
-            containsAny(combined, "traffic", "highway", "busy road", "market", "bazaar", "রাস্তা", "শহর", "বাজার", "জ্যাম")
+        if (bg in setOf("city", "city_street", "street", "road", "night_road", "highway", "station", "bus_stand", "traffic", "town") ||
+            containsAny(combined, "traffic", "highway", "busy road", "জ্যাম")
         ) {
             result.add(SfxTag.TRAFFIC)
+        }
+        if (bg in setOf("market", "haat") && !result.contains(SfxTag.RAIN) && isMorningOrDay) {
+            result.add(SfxTag.BIRDS)
         }
         if (bg in setOf("forest", "mountain", "hill", "desert", "field", "beach", "rooftop") && !result.contains(SfxTag.RAIN) &&
             containsAny(combined, "wind", "breeze", "cold", "storm", "বাতাস", "হাওয়া", "হাওয়া", "ঝোড়ো")
@@ -278,7 +309,7 @@ object SoundEffectsEngine {
         when (scene.emotion) {
             CharacterEmotion.SURPRISE, CharacterEmotion.FEAR -> result.add(SfxTag.ALERT)
             CharacterEmotion.HAPPY, CharacterEmotion.EXCITED -> {
-                if (scene.bigCallout.isNotBlank() || scene.motionGraphic != null) result.add(SfxTag.SUCCESS)
+                if (scene.bigCallout.isNotBlank()) result.add(SfxTag.SUCCESS)
             }
             CharacterEmotion.SAD, CharacterEmotion.WORRIED, CharacterEmotion.EMOTIONAL -> {
                 if (result.none { !it.isAmbient }) result.add(SfxTag.SAD_CHIME)
@@ -412,7 +443,7 @@ object SoundEffectsEngine {
     fun attachAutoSfx(project: ProjectDocument): ProjectDocument {
         if (!project.autoSfx) return project
         return when (project.mode) {
-            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.copy(
+            VideoMode.CARTOON_2D -> project.copy(
                 cartoonScenes = project.cartoonScenes.map { sc ->
                     if (sc.sfxTags.isNotEmpty()) sc
                     else sc.copy(sfxTags = detectCartoonSceneSfx(sc, project.timeOfDay).map { it.id })
@@ -1158,7 +1189,7 @@ object SoundEffectsEngine {
         var cursorSec = 0f
 
         when (project.mode) {
-            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> {
+            VideoMode.CARTOON_2D -> {
                 project.cartoonScenes.forEachIndexed { idx, sc ->
                     val dur = sc.durationSec.coerceAtLeast(0.5f)
                     val sceneStart = (cursorSec * SAMPLE_RATE).roundToInt()
@@ -1369,14 +1400,14 @@ object SoundEffectsEngine {
     fun hasActiveSfx(project: ProjectDocument): Boolean {
         if (!project.sfxEnabled || project.sfxVolume <= 0.01f) return false
         return when (project.mode) {
-            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.cartoonScenes.any { effectiveSfxForCartoonScene(it, project).isNotEmpty() }
+            VideoMode.CARTOON_2D -> project.cartoonScenes.any { effectiveSfxForCartoonScene(it, project).isNotEmpty() }
             VideoMode.TEXT_MOTION -> project.textMotionScenes.any { effectiveSfxForTextMotionScene(it, project).isNotEmpty() }
         }
     }
 
     fun buildSfxCacheKey(project: ProjectDocument): String {
         val sceneSig = when (project.mode) {
-            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.cartoonScenes.joinToString("|") {
+            VideoMode.CARTOON_2D -> project.cartoonScenes.joinToString("|") {
                 "${it.id}:${(it.durationSec * 100).roundToInt()}:${it.bgId}:${it.timeOfDay.name}:${it.emotion.name}:${it.animals.joinToString(",")}:${it.vehicles.joinToString(",")}:${it.actors.joinToString(",") { a -> a.action.name }}:${it.sfxTags.joinToString(",")}:${it.text.hashCode()}"
             }
             VideoMode.TEXT_MOTION -> project.textMotionScenes.joinToString("|") {

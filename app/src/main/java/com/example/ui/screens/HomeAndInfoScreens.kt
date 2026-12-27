@@ -151,15 +151,6 @@ fun HomeDashboardScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                EngineSpotlightCard(
-                    tag = "MODE C · NEW",
-                    title = "3D Animation Studio",
-                    subtitle = "JSON-to-3D · Shadows, walk, run, face & Cartesia voices",
-                    icon = Icons.Outlined.ViewInAr,
-                    onClick = { onNavigate(StudioRoute.CREATE_3D) },
-                    testTag = "tile_create_3d",
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
 
@@ -319,7 +310,6 @@ fun HomeDashboardScreen(
                                 Text(
                                     text = when (tpl.mode) {
                                         VideoMode.CARTOON_2D -> "2D CARTOON"
-                                        VideoMode.ANIMATION_3D -> "3D ANIMATION"
                                         VideoMode.TEXT_MOTION -> "TEXT MOTION"
                                     },
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
@@ -528,7 +518,6 @@ fun AllFeaturesScreen(
         "Create Video" to listOf(
             Triple("Story to Video", Icons.Outlined.AutoFixHigh, StudioRoute.STORY_QUICK),
             Triple("2D Story Builder", Icons.Outlined.Movie, StudioRoute.CREATE_2D),
-            Triple("3D Animation Studio", Icons.Outlined.ViewInAr, StudioRoute.CREATE_3D),
             Triple("Kinetic Text Motion", Icons.Outlined.TextFields, StudioRoute.TEXT_MOTION),
             Triple("JSON to Video", Icons.Outlined.DataObject, StudioRoute.JSON_VIDEO),
             Triple("Audio to Video", Icons.Outlined.GraphicEq, StudioRoute.AUDIO_TO_VIDEO),

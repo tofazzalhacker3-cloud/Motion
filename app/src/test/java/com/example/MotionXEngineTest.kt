@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.MotionXCatalog
 import com.example.engine.*
+import com.example.engine.render.SkeletalRig2D
 import com.example.model.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -986,66 +987,569 @@ class MotionXEngineTest {
     }
 
     @Test
-    fun jsonTo3D_parsesMode3D_attachesSfx_andRendersAllEnvironments() {
+    fun skeletalRig2D_deterministicTiming_andShortestAngleInterpolation() {
+        val rig = com.example.engine.render.SkeletalRig2D
+        // Deterministic frameTimeSec = frameIndex / fps
+        assertEquals(0.0f, rig.frameTimeSec(0, 30), 1e-5f)
+        assertEquals(0.5f, rig.frameTimeSec(15, 30), 1e-5f)
+        assertEquals(1.0f, rig.frameTimeSec(30, 30), 1e-5f)
+        assertEquals(0f, rig.sanitizeTime(Float.NaN), 1e-5f)
+        assertEquals(0f, rig.sanitizeTime(-2.5f), 1e-5f)
+
+        // Shortest-angle arc across +-PI boundary (must interpolate via PI, not spin 340 degrees!)
+        val from = (Math.PI - 0.1).toFloat()
+        val to = (-Math.PI + 0.1).toFloat()
+        val mid = rig.normalizeAngleRad(rig.lerpAngle(from, to, 0.5f))
+        assertTrue("Expected shortest arc near ±PI, got $mid", kotlin.math.abs(kotlin.math.abs(mid) - Math.PI.toFloat()) < 0.05f)
+    }
+
+    @Test
+    fun skeletalRig2D_twoBoneIK_preservesBoneLengths_andEnforcesKneeLimits() {
+        val rig = com.example.engine.render.SkeletalRig2D
+        val hip = com.example.engine.render.SkeletalRig2D.Vec2(0f, -190f)
+        val l1 = 96f
+        val l2 = 94f
+        val targets = listOf(
+            com.example.engine.render.SkeletalRig2D.Vec2(32f, -20f),
+            com.example.engine.render.SkeletalRig2D.Vec2(-45f, -40f),
+            com.example.engine.render.SkeletalRig2D.Vec2(120f, 50f),   // unreachable -> must clamp without NaN or stretch!
+            com.example.engine.render.SkeletalRig2D.Vec2(0f, -185f)    // compressed close -> must clamp safely!
+        )
+        for (target in targets) {
+            val res = rig.solveTwoBoneIK(hip, target, l1, l2, bendSign = 1, minLocalBendRad = 0.03f, maxLocalBendRad = 2.15f)
+            assertTrue("upperLen must remain exact", kotlin.math.abs((res.mid - res.root).length() - l1) < 0.25f)
+            assertTrue("lowerLen must remain exact", kotlin.math.abs((res.end - res.mid).length() - l2) < 0.25f)
+            assertTrue("knee must NEVER bend backwards (lowerLocal <= 0)", res.lowerLocalAngleRad <= 0.001f)
+            assertTrue("knee bend must stay within anatomical limits", kotlin.math.abs(res.lowerLocalAngleRad) <= 2.16f)
+        }
+    }
+
+    @Test
+    fun skeletalRig2D_distanceSyncedWalk_keepsStanceFootGroundedAndLocked() {
+        val rig = com.example.engine.render.SkeletalRig2D
+        val stride = 58f
+        val a = rig.computeDistanceSyncedWalkTargets(distanceRigUnits = 10f, strideLength = stride, isRun = false)
+        val b = rig.computeDistanceSyncedWalkTargets(distanceRigUnits = 20f, strideLength = stride, isRun = false)
+        // Left foot is in stance early in cycle (y == 0) and moves backward at exact travel delta!
+        assertEquals(0f, a.footL.y, 1e-4f)
+        assertEquals(0f, b.footL.y, 1e-4f)
+        val travelledDelta = 10f
+        val expectedFootShift = travelledDelta
+        val actualShift = a.footL.x - b.footL.x
+        assertTrue("Stance foot must lock 1:1 to ground travel distance (actual=$actualShift, expected=$expectedFootShift)",
+            kotlin.math.abs(actualShift - expectedFootShift) < 0.05f)
+    }
+
+    @Test
+    fun skeletalRig2D_smoothCrossSceneActorAndPoseBlending() {
+        val rig = com.example.engine.render.SkeletalRig2D
+        val prev = ActorSpec("rafi", "Rafi", x = 0.25f, y = 0.90f, scale = 1.0f, action = CharacterAction.IDLE, facingLeft = false)
+        val curr = ActorSpec("rafi", "Rafi", x = 0.65f, y = 0.92f, scale = 1.1f, action = CharacterAction.WALK, facingLeft = true)
+
+        val start = rig.interpolateActorState(prev, curr, localT = 0f, transitionWindowSec = 0.5f)
+        val mid = rig.interpolateActorState(prev, curr, localT = 0.25f, transitionWindowSec = 0.5f)
+        val end = rig.interpolateActorState(prev, curr, localT = 0.5f, transitionWindowSec = 0.5f)
+        assertEquals(0.25f, start.x, 1e-4f)
+        assertTrue("Mid transition should smoothly travel between start and end", mid.x > 0.35f && mid.x < 0.55f)
+        assertEquals(0.65f, end.x, 1e-4f)
+
+        val pIdle = rig.computeActionPose(CharacterAction.IDLE, CharacterEmotion.NORMAL, 0.5f, false, DanceStyle.FREESTYLE, 1)
+        val pSit = rig.computeActionPose(CharacterAction.SIT, CharacterEmotion.NORMAL, 0.5f, false, DanceStyle.FREESTYLE, 1)
+        val blended = rig.blendRigPose(pIdle, pSit, 0.5f)
+        assertTrue("Blended leg should be between idle and sit", blended.legLUpper > pIdle.legLUpper && blended.legLUpper < pSit.legLUpper)
+
+        val skel = rig.solveSkeleton(
+            rig.computeActionPose(CharacterAction.WALK, CharacterEmotion.HAPPY, 1.0f, false, DanceStyle.FREESTYLE, 1),
+            build = 1f,
+            isChild = false
+        )
+        assertTrue("Planted foot must align close to groundYLocal = 0", skel.plantedL || skel.plantedR)
+    }
+
+    @Test
+    fun jsonSchemaValidation_rejectsMalformedSchemasWithClearErrors() {
+        val missingScenes = runCatching { StoryAndJsonEngine.parseJsonToProject("""{"title":"Oops"}""") }.exceptionOrNull()
+        assertTrue("Missing scenes must throw clear error", missingScenes?.message?.contains("scenes") == true)
+
+        val wrongScenesType = runCatching { StoryAndJsonEngine.parseJsonToProject("""{"scenes":"bad"}""") }.exceptionOrNull()
+        assertTrue("Wrong scenes type must throw clear error", wrongScenesType?.message?.contains("array") == true)
+
+        val wrongActorsType = runCatching {
+            StoryAndJsonEngine.parseJsonToProject("""{"scenes":[{"text":"Hi","actors":"bad"}]}""")
+        }.exceptionOrNull()
+        assertTrue("Wrong actors type must throw clear error", wrongActorsType?.message?.contains("actors") == true)
+
+        val badDuration = runCatching {
+            StoryAndJsonEngine.parseJsonToProject("""{"scenes":[{"text":"Hi","duration":"abc"}]}""")
+        }.exceptionOrNull()
+        assertTrue("Non-numeric duration must throw clear error", badDuration?.message?.contains("duration") == true)
+
+        // Valid backward-compatible 2D JSON still parses cleanly
+        val ok = StoryAndJsonEngine.parseJsonToProject(
+            """{"title":"Walk Test","scenes":[{"bg":"village","duration":4.0,"speaker":"Rafi","text":"Hello!","actors":[{"id":"rafi","x":0.35,"action":"walk"}]}]}"""
+        )
+        assertEquals(VideoMode.CARTOON_2D, ok.mode)
+        assertEquals(1, ok.sceneCount)
+    }
+
+    @Test
+    fun renderer2D_multiResolution_andDebugRigOverlaySmokeTest() {
+        val project = ProjectDocument(
+            title = "2D Rig Smoke",
+            mode = VideoMode.CARTOON_2D,
+            aspectRatio = AspectRatio.RATIO_9_16,
+            cartoonScenes = listOf(
+                CartoonScene(
+                    bgId = "village",
+                    durationSec = 4.0f,
+                    speaker = "Rafi",
+                    text = "Testing smooth IK walk!",
+                    actors = listOf(
+                        ActorSpec("rafi", "Rafi", 0.30f, 0.90f, action = CharacterAction.IDLE),
+                        ActorSpec("mina", "Mina", 0.68f, 0.88f, action = CharacterAction.TALK, facingLeft = true)
+                    )
+                ),
+                CartoonScene(
+                    bgId = "village",
+                    durationSec = 4.0f,
+                    speaker = "Rafi",
+                    text = "Now walking smoothly!",
+                    actors = listOf(
+                        ActorSpec("rafi", "Rafi", 0.56f, 0.90f, action = CharacterAction.WALK),
+                        ActorSpec("mina", "Mina", 0.72f, 0.88f, action = CharacterAction.RUN, facingLeft = true)
+                    )
+                )
+            )
+        )
+        listOf(360 to 640, 640 to 360).forEach { (w, h) ->
+            val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            MotionXRenderer.drawFrame(canvas, w, h, project, timeSec = 4.18f, debugRig = false)
+            MotionXRenderer.drawFrame(canvas, w, h, project, timeSec = 4.18f, debugRig = true)
+            bmp.recycle()
+        }
+    }
+
+    @Test
+    fun banglaFolkStyle_tokens_andBengaliDigits() {
+        val style = com.example.engine.render.BanglaFolkStyle
+        assertEquals("২০২১", style.toBengaliDigits("2021"))
+        assertEquals("২০২৫", style.toBengaliDigits("2025"))
+        assertEquals(2021, style.parseFlexibleYear("২০২১"))
+        assertEquals(2025, style.parseFlexibleYear("2025"))
+        assertNull(style.parseFlexibleYear(""))
+        assertEquals(680f, style.horizonY(1000f), 0.1f)
+        assertEquals(840f, style.footlineY(1000f), 0.1f)
+        assertTrue(style.outlineWidth(1920f, 1080f) in 3.0f..5.0f)
+        assertTrue(MotionXCatalog.characters.any { it.id == "rafiq" })
+        assertTrue(MotionXCatalog.characters.any { it.id == "sister_rupa" })
+        assertTrue(MotionXCatalog.characters.any { it.id == "elder_man" })
+        assertTrue(MotionXCatalog.characters.any { it.id == "child_boy" })
+        assertTrue(MotionXCatalog.backgrounds.any { it.id == "river_ghat" })
+        assertTrue(MotionXCatalog.backgrounds.any { it.id == "wood_desk" })
+        assertTrue(MotionXCatalog.backgrounds.any { it.id == "interior_blue" })
+        assertTrue(MotionXCatalog.stockTemplates.any { it.id == "bangla_rural_story" })
+    }
+
+    @Test
+    fun jsonParser_roundTripsBanglaRuralTemplateFields() {
+        val prompt = StoryAndJsonEngine.buildBanglaRuralPrompt("পুরোনো দলিল", 1.5f)
+        assertTrue(prompt.contains("bangla_folk"))
+        assertTrue(prompt.contains("year_counter"))
+        assertTrue(prompt.contains("document_closeup"))
+        assertTrue(prompt.contains("end_card"))
+
         val raw = """
-            ```json
             {
-              "title": "Village 3D Test",
-              "mode": "3d",
-              "aspect_ratio": "9:16",
+              "title": "ভাঙা বাড়ির চিঠি",
+              "artLook": "bangla_folk",
+              "aspect_ratio": "16:9",
               "scenes": [
                 {
-                  "bg": "village",
-                  "duration": 4.0,
-                  "speaker": "Rafi",
-                  "emotion": "happy",
-                  "text": "চলো স্কুলে যাই!",
-                  "actors": [{"id": "rafi", "x": 0.4, "y": 0.88, "action": "walk"}]
+                  "chapter": "পর্ব ১",
+                  "speaker": "Rafiq",
+                  "text": "চার বছর পর ফিরে এলাম।",
+                  "bg": "courtyard",
+                  "template": "split_screen",
+                  "transition": "cross_dissolve",
+                  "splitRightBgId": "interior_blue",
+                  "props": ["kalash", "lantern"],
+                  "duration": 4.2
                 },
                 {
-                  "bg": "graveyard",
-                  "duration": 4.0,
-                  "speaker": "Ghost",
-                  "emotion": "fear",
-                  "text": "কে ওখানে?",
-                  "actors": [{"id": "dada", "x": 0.5, "y": 0.86, "action": "cry"}]
+                  "chapter": "পর্ব ২",
+                  "speaker": "Narrator",
+                  "text": "বদলে গেছে সময়।",
+                  "bg": "river_ghat",
+                  "template": "year_counter",
+                  "transition": "dip_to_black",
+                  "yearFrom": "২০২১",
+                  "yearTo": "২০২৫",
+                  "duration": 3.5
+                },
+                {
+                  "speaker": "Narrator",
+                  "text": "পুরোনো দলিল",
+                  "bg": "wood_desk",
+                  "template": "document_closeup",
+                  "transition": "hard_cut",
+                  "documentTitle": "জমির দলিল",
+                  "documentBody": "যৌথ নামে সংরক্ষিত।",
+                  "duration": 4.0
+                },
+                {
+                  "speaker": "Narrator",
+                  "text": "স্মৃতি বেঁচে থাকে।",
+                  "template": "end_card",
+                  "transition": "dip_to_black",
+                  "endCardCta": "কেমন লাগলো?",
+                  "endCardQuote": "ভালোবাসা অমর।",
+                  "duration": 4.5
                 }
               ]
             }
-            ```
         """.trimIndent()
-        val parsed = StoryAndJsonEngine.parseJsonToProject(raw, AspectRatio.RATIO_9_16)
-        assertEquals(VideoMode.ANIMATION_3D, parsed.mode)
-        assertEquals(2, parsed.sceneCount)
 
-        val withSfx = com.example.engine.SoundEffectsEngine.attachAutoSfx(parsed)
-        assertTrue(withSfx.cartoonScenes[0].sfxTags.isNotEmpty())
-        assertTrue(com.example.engine.SoundEffectsEngine.hasActiveSfx(withSfx))
+        val parsed = StoryAndJsonEngine.parseJsonToProject(raw)
+        assertEquals(ArtLook.BANGLA_FOLK, parsed.artLook)
+        assertEquals(AspectRatio.RATIO_16_9, parsed.aspectRatio)
+        assertFalse("bangla_folk defaults to no bottom captions", parsed.subtitleEnabled)
 
-        // Render smoke test across all 8 3D environments
-        val bmp = android.graphics.Bitmap.createBitmap(360, 640, android.graphics.Bitmap.Config.ARGB_8888)
+        val serialized = StoryAndJsonEngine.serializeProject(parsed)
+        val restored = StoryAndJsonEngine.deserializeProject(serialized)
+        assertEquals(ArtLook.BANGLA_FOLK, restored.artLook)
+        assertFalse(restored.subtitleEnabled)
+        assertEquals(4, restored.cartoonScenes.size)
+        assertEquals(SceneTemplateKind.SPLIT_SCREEN, restored.cartoonScenes[0].template)
+        assertEquals(SceneTransition.CROSS_DISSOLVE, restored.cartoonScenes[0].transition)
+        assertEquals("interior_blue", restored.cartoonScenes[0].splitRightBgId)
+        assertEquals(SceneTemplateKind.YEAR_COUNTER, restored.cartoonScenes[1].template)
+        assertEquals("২০২১", restored.cartoonScenes[1].yearFrom)
+        assertEquals("২০২৫", restored.cartoonScenes[1].yearTo)
+        assertEquals("জমির দলিল", restored.cartoonScenes[2].documentTitle)
+        assertEquals("কেমন লাগলো?", restored.cartoonScenes[3].endCardCta)
+        assertEquals("ভালোবাসা অমর।", restored.cartoonScenes[3].endCardQuote)
+    }
+
+    @Test
+    fun renderer2D_banglaFolkTemplatesAndTransitions_smokeTest() {
+        val scenes = listOf(
+            SceneTemplateKind.COURTYARD,
+            SceneTemplateKind.TWO_SHOT,
+            SceneTemplateKind.SPLIT_SCREEN,
+            SceneTemplateKind.INTERIOR_LAMP,
+            SceneTemplateKind.STORM_RAIN,
+            SceneTemplateKind.RIVER_GHAT,
+            SceneTemplateKind.DOCUMENT_CLOSEUP,
+            SceneTemplateKind.YEAR_COUNTER,
+            SceneTemplateKind.THOUGHT_CLOUD,
+            SceneTemplateKind.OVERHEAD_PROP,
+            SceneTemplateKind.SILHOUETTE_MYSTERY,
+            SceneTemplateKind.END_CARD
+        ).mapIndexed { idx, tpl ->
+            CartoonScene(
+                chapter = "পর্ব ${(idx / 4) + 1}",
+                speaker = if (idx % 2 == 0) "Rafiq" else "Rupa",
+                text = "গ্রামের গল্পের দৃশ্য ${idx + 1}",
+                bgId = when (tpl) {
+                    SceneTemplateKind.RIVER_GHAT -> "river_ghat"
+                    SceneTemplateKind.INTERIOR_LAMP -> "interior_blue"
+                    SceneTemplateKind.DOCUMENT_CLOSEUP, SceneTemplateKind.OVERHEAD_PROP -> "wood_desk"
+                    else -> "courtyard"
+                },
+                timeOfDay = when (idx % 4) {
+                    0 -> TimeOfDay.DAY
+                    1 -> TimeOfDay.SUNSET
+                    2 -> TimeOfDay.NIGHT
+                    else -> TimeOfDay.RAIN
+                },
+                durationSec = 3.0f,
+                template = tpl,
+                transition = when {
+                    tpl == SceneTemplateKind.YEAR_COUNTER || tpl == SceneTemplateKind.END_CARD -> SceneTransition.DIP_TO_BLACK
+                    tpl == SceneTemplateKind.DOCUMENT_CLOSEUP -> SceneTransition.HARD_CUT
+                    else -> SceneTransition.CROSS_DISSOLVE
+                },
+                props = if (tpl == SceneTemplateKind.STORM_RAIN) listOf("lantern", "flood") else listOf("kalash", "trunk"),
+                yearFrom = "2021",
+                yearTo = "2025",
+                thoughtText = "পুরোনো স্মৃতি",
+                documentTitle = "জমির দলিল",
+                documentBody = "অঙ্গীকারনামা",
+                endCardQuote = "ভালোবাসার স্মৃতি কখনো মরে না।",
+                endCardCta = "কেমন লাগলো?",
+                splitRightBgId = "interior_blue",
+                actors = listOf(
+                    ActorSpec("rafiq", "Rafiq", 0.34f, action = CharacterAction.TALK, emotion = CharacterEmotion.EMOTIONAL),
+                    ActorSpec("sister_rupa", "Rupa", 0.66f, action = CharacterAction.CRY, emotion = CharacterEmotion.SAD, facingLeft = true)
+                )
+            )
+        }
+
+        val proj = ProjectDocument(
+            title = "Bangla Rural Smoke",
+            mode = VideoMode.CARTOON_2D,
+            aspectRatio = AspectRatio.RATIO_16_9,
+            artLook = ArtLook.BANGLA_FOLK,
+            subtitleEnabled = false,
+            cartoonScenes = scenes
+        )
+
+        val bmp = android.graphics.Bitmap.createBitmap(1280, 720, android.graphics.Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(bmp)
-        val envs = listOf("village", "city", "bedroom", "living_room", "office", "mosque", "graveyard", "park_sunset")
-        val demo3D = ProjectDocument(
-            title = "3D Smoke",
-            mode = VideoMode.ANIMATION_3D,
-            aspectRatio = AspectRatio.RATIO_9_16,
-            cartoonScenes = envs.mapIndexed { i, bg ->
+        scenes.indices.forEach { i ->
+            val startT = i * 3.0f
+            // Transition entry frame (cross-dissolve / dip-to-black) + mid-scene frame
+            MotionXRenderer.drawFrame(canvas, 1280, 720, proj, startT + 0.12f)
+            MotionXRenderer.drawFrame(canvas, 1280, 720, proj, startT + 1.50f)
+        }
+        // Explicitly test overhead envelope branch as well
+        val envProj = proj.copy(
+            cartoonScenes = listOf(
                 CartoonScene(
-                    bgId = bg,
-                    speaker = if (i % 2 == 0) "Rafi" else "Mina",
-                    text = "Testing 3D $bg scene",
-                    actors = listOf(
-                        ActorSpec("rafi", "Rafi", 0.35f, 0.88f, action = CharacterAction.WALK),
-                        ActorSpec("mina", "Mina", 0.65f, 0.86f, action = CharacterAction.TALK, facingLeft = true)
+                    template = SceneTemplateKind.OVERHEAD_PROP,
+                    props = listOf("envelope"),
+                    durationSec = 2.0f
+                )
+            )
+        )
+        MotionXRenderer.drawFrame(canvas, 1280, 720, envProj, 1.0f)
+        MotionXRenderer.clearCaches()
+        bmp.recycle()
+    }
+
+    @Test
+    fun honestyMarketScene_noFakePopup_naturalPoses_andCleanSfx() {
+        val line = "Honesty always turns small steps into lasting trust!"
+        // 1. Ordinary dialogue with "steps" must NOT auto-generate a fake KEY RULES popup
+        assertNull(StoryAndJsonEngine.autoDetectMotionGraphic(line, "Mina"))
+
+        // 2. Calm open market scene must NOT auto-attach TRAFFIC, WRITE (from "open"), or SUCCESS chime
+        val scene = CartoonScene(
+            speaker = "Mina",
+            text = line,
+            bgId = "market",
+            locationLabel = "Open Market",
+            emotion = CharacterEmotion.HAPPY,
+            actors = listOf(
+                ActorSpec("mina", "Mina", 0.34f, action = CharacterAction.TALK),
+                ActorSpec("rafi", "Rafi", 0.66f, action = CharacterAction.POINT, facingLeft = true)
+            )
+        )
+        val sfx = SoundEffectsEngine.detectCartoonSceneSfx(scene, TimeOfDay.DAY)
+        assertFalse("Market dialogue should not trigger TRAFFIC SFX", sfx.contains(SfxTag.TRAFFIC))
+        assertFalse("Word 'Open' in location should not trigger WRITE SFX", sfx.contains(SfxTag.WRITE))
+        assertFalse("Ordinary happy line without callout should not trigger SUCCESS chime", sfx.contains(SfxTag.SUCCESS))
+        assertTrue("Daytime market should have calm BIRDS ambience", sfx.contains(SfxTag.BIRDS))
+
+        // 3. POINT, TALK, WAVE, IDLE, and GIVE must keep BOTH arms visible outside the torso & WAVE beside head
+        val pointPose = SkeletalRig2D.computeActionPose(CharacterAction.POINT, CharacterEmotion.HAPPY, 1.0f, true, DanceStyle.FREESTYLE, 1)
+        val talkPose = SkeletalRig2D.computeActionPose(CharacterAction.TALK, CharacterEmotion.HAPPY, 1.0f, true, DanceStyle.FREESTYLE, 2)
+        val wavePose = SkeletalRig2D.computeActionPose(CharacterAction.WAVE, CharacterEmotion.HAPPY, 9.8f, false, DanceStyle.FREESTYLE, 3)
+        val idlePose = SkeletalRig2D.computeActionPose(CharacterAction.IDLE, CharacterEmotion.NORMAL, 1.0f, false, DanceStyle.FREESTYLE, 4)
+        val givePose = SkeletalRig2D.computeActionPose(CharacterAction.GIVE, CharacterEmotion.HAPPY, 1.0f, false, DanceStyle.FREESTYLE, 5)
+        assertTrue("POINT elbow must stay naturally bent", pointPose.armRLower >= 0.40f)
+        assertTrue("POINT upper arm must not jab horizontally straight out", pointPose.armRUpper <= 1.15f)
+        val skelPoint = SkeletalRig2D.solveSkeleton(pointPose, 1.0f, isChild = false)
+        val skelTalk = SkeletalRig2D.solveSkeleton(talkPose, 1.0f, isChild = false)
+        val skelWave = SkeletalRig2D.solveSkeleton(wavePose, 1.0f, isChild = false)
+        val skelIdle = SkeletalRig2D.solveSkeleton(idlePose, 1.0f, isChild = false)
+        val skelGive = SkeletalRig2D.solveSkeleton(givePose, 1.0f, isChild = false)
+        assertTrue("POINT hand reach should stay comfortably bounded", skelPoint.handR.x < 140f)
+        assertTrue("TALK hand reach should stay comfortably bounded", skelTalk.handR.x < 115f)
+        assertTrue("WAVE hand should stay beside character instead of poking neighbor", skelWave.handR.x < 125f)
+        assertTrue("WAVE hand should be raised near/above shoulder level", skelWave.handR.y < skelWave.shoulderR.y + 10f)
+        listOf(
+            "POINT" to skelPoint,
+            "TALK" to skelTalk,
+            "WAVE" to skelWave,
+            "IDLE" to skelIdle,
+            "GIVE" to skelGive
+        ).forEach { (label, skel) ->
+            assertTrue("$label back (left) elbow must be visible outside torso (x=${skel.elbowL.x})", skel.elbowL.x < -40f)
+            assertTrue("$label back (left) hand must be visible outside torso (x=${skel.handL.x})", skel.handL.x < -40f)
+            assertTrue("$label front (right) hand must be visible outside torso (x=${skel.handR.x})", skel.handR.x > 40f)
+        }
+
+        // 4. Smoke render 9:16 DEPTH market scene
+        val proj = ProjectDocument(
+            title = "Market Realism Test",
+            mode = VideoMode.CARTOON_2D,
+            aspectRatio = AspectRatio.RATIO_9_16,
+            artLook = ArtLook.DEPTH,
+            cartoonScenes = listOf(scene)
+        )
+        val bmp = android.graphics.Bitmap.createBitmap(720, 1280, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        MotionXRenderer.drawFrame(canvas, 720, 1280, proj, 1.2f)
+        MotionXRenderer.clearCaches()
+        bmp.recycle()
+    }
+
+    @Test
+    fun nightContinuity_noNightRoadHijack_cleanBanglaSfx_andSameDirectionRun() {
+        val story = """
+            রফিক: রাত বারোটায় বাঁশবাগানের ভেতর থেকে হঠাৎ নূপুরের শব্দ ভেসে এল।
+            রুপা: ভাইয়া, চলো তাড়াতাড়ি বাড়ি ফিরি, এখানে কেউ নেই।
+            রফিক: দাঁড়া রুপা, এই অন্ধকারে একা যাওয়া ঠিক হবে না।
+            রফিক: পালাও রুপা, পেছনে তাকাবি না একদম!
+            রুপা: আমার পা আর চলছে না ভাইয়া, বাতাস যেন ভারী হয়ে যাচ্ছে।
+        """.trimIndent()
+
+        val project = StoryAndJsonEngine.convertRawTextToCartoonProject(
+            title = "রাত বারোটায় বাঁশবাগান",
+            rawText = story,
+            ratio = AspectRatio.RATIO_9_16
+        )
+        assertEquals("Should build 5 scenes", 5, project.cartoonScenes.size)
+
+        // 1. ALL scenes MUST stay NIGHT (no flickering back to DAY!)
+        project.cartoonScenes.forEachIndexed { idx, sc ->
+            assertEquals("Scene #$idx ('${sc.text}') must preserve TimeOfDay.NIGHT", TimeOfDay.NIGHT, sc.timeOfDay)
+            assertNotEquals("Rural horror scene #$idx must NOT hijack to urban night_road skyscrapers", "night_road", sc.bgId)
+        }
+
+        // 2. Scene 4 ("পালাও রুপা...") must trigger RUN with BOTH actors facing the SAME direction
+        val runScene = project.cartoonScenes[3]
+        assertTrue("Scene 4 should have RUN actors", runScene.actors.any { it.action == CharacterAction.RUN })
+        val runners = runScene.actors.filter { it.action == CharacterAction.RUN }
+        assertTrue("Paired flee line should promote both actors to RUN", runners.size >= 2)
+        val firstFacing = runners.first().facingLeft
+        assertTrue(
+            "All running actors must face the SAME travel direction (never head-on)",
+            runners.all { it.facingLeft == firstFacing }
+        )
+
+        // 3. Scene 5 ("আমার পা...") must NOT fire PUNCH ("মার" inside "আমার") or BIRDS at night!
+        val lastScene = project.cartoonScenes[4]
+        val lastSfx = SoundEffectsEngine.detectCartoonSceneSfx(lastScene, TimeOfDay.NIGHT)
+        assertFalse("'আমার' must NOT trigger PUNCH/Action Hit SFX", SfxTag.PUNCH in lastSfx)
+        assertFalse("Night scene must NOT trigger BIRDS ambience", SfxTag.BIRDS in lastSfx)
+        assertTrue("Night outdoor scene should include CRICKETS", SfxTag.CRICKETS in lastSfx)
+
+        // 4. Generic night words must NOT map to night_road skyscrapers
+        assertNull(MotionXCatalog.detectBackgroundIdOrNull("গভীর রাতে নিস্তব্ধ অন্ধকার"))
+        assertNull(MotionXCatalog.detectBackgroundIdOrNull("মধ্যরাত পেরিয়ে গেল"))
+        assertEquals("night_road", MotionXCatalog.detectBackgroundIdOrNull("অন্ধকার রাস্তায় হেঁটে যাচ্ছে"))
+    }
+
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun parallaxAnimatedBackgrounds_andRunCycle_renderAndAdvanceOverTime() {
+        val runPoseA = SkeletalRig2D.computeActionPose(CharacterAction.RUN, CharacterEmotion.FEAR, 0.2f, false, DanceStyle.FREESTYLE, 1)
+        val runPoseB = SkeletalRig2D.computeActionPose(CharacterAction.RUN, CharacterEmotion.FEAR, 0.6f, false, DanceStyle.FREESTYLE, 1)
+        assertTrue("RUN forward lean should be dynamic (> 0.18 rad)", runPoseA.lean > 0.18f)
+        assertNotEquals("RUN pose must advance across time", runPoseA.ikTargetL.x, runPoseB.ikTargetL.x)
+
+        val bgs = listOf("bamboo", "night_road", "courtyard", "market")
+        val bmpA = android.graphics.Bitmap.createBitmap(360, 640, android.graphics.Bitmap.Config.ARGB_8888)
+        val bmpB = android.graphics.Bitmap.createBitmap(360, 640, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvasA = android.graphics.Canvas(bmpA)
+        val canvasB = android.graphics.Canvas(bmpB)
+
+        bgs.forEach { bgId ->
+            val proj = ProjectDocument(
+                title = "Parallax $bgId",
+                mode = VideoMode.CARTOON_2D,
+                aspectRatio = AspectRatio.RATIO_9_16,
+                artLook = ArtLook.DEPTH,
+                cartoonScenes = listOf(
+                    CartoonScene(
+                        speaker = "Rafi",
+                        text = "পালাও রুপা!",
+                        bgId = bgId,
+                        timeOfDay = if (bgId == "bamboo" || bgId == "night_road") TimeOfDay.NIGHT else TimeOfDay.DAY,
+                        durationSec = 4.0f,
+                        actors = listOf(
+                            ActorSpec("rafi", "Rafi", 0.34f, action = CharacterAction.RUN, facingLeft = false),
+                            ActorSpec("mina", "Rupa", 0.64f, action = CharacterAction.RUN, facingLeft = false)
+                        )
                     )
                 )
+            )
+            bmpA.eraseColor(android.graphics.Color.BLACK)
+            bmpB.eraseColor(android.graphics.Color.BLACK)
+            MotionXRenderer.drawFrame(canvasA, 360, 640, proj, 0.2f)
+            MotionXRenderer.drawFrame(canvasB, 360, 640, proj, 1.0f)
+
+            var diffPixels = 0
+            for (y in 80 until 560 step 16) {
+                for (x in 20 until 340 step 16) {
+                    if (bmpA.getPixel(x, y) != bmpB.getPixel(x, y)) diffPixels++
+                }
             }
-        )
-        envs.indices.forEach { i ->
-            MotionXRenderer.drawFrame(canvas, 360, 640, demo3D, i * 4.0f + 1.2f)
+            assertTrue(
+                "Background '$bgId' with RUN must visually animate over time (diff=$diffPixels)",
+                diffPixels > 0
+            )
         }
+        val walkPose = SkeletalRig2D.computeActionPose(CharacterAction.WALK, CharacterEmotion.NORMAL, 0.3f, false, DanceStyle.FREESTYLE, 1)
+        assertTrue("RUN should lean forward more strongly than WALK", runPoseA.lean > walkPose.lean)
+        MotionXRenderer.clearCaches()
+        bmpA.recycle()
+        bmpB.recycle()
+    }
+
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun bankLedgerStory_preservesDeclaredCast_andRendersCleanScenes() {
+        val json = """
+            {
+              "title": "Forged Ledger",
+              "aspectRatio": "9:16",
+              "characters": [
+                { "id": "rafiq", "name": "Rafiq" },
+                { "id": "mother", "name": "Mom" },
+                { "id": "grandpa", "name": "Grandpa" }
+              ],
+              "scenes": [
+                { "speaker": "Rafiq", "bg": "wood_desk", "timeOfDay": "night", "text": "One midnight keystroke can shake a vault... or save a village." },
+                { "speaker": "Rafiq", "bg": "home", "timeOfDay": "night", "text": "The bank never froze it, Ma... someone forged our ledger." },
+                { "speaker": "Narrator", "bg": "bank", "timeOfDay": "day", "text": "Why is the transfer screen flashing red in front of you? An officer watched closely." },
+                { "speaker": "Grandpa", "bg": "bank", "timeOfDay": "day", "text": "Every siphoned loan is timestamped... right to your account." }
+              ]
+            }
+        """.trimIndent()
+
+        val project = StoryAndJsonEngine.parseJsonToProject(json)
+        assertEquals(4, project.cartoonScenes.size)
+
+        // Ensure generic role words like "officer" never swap in Officer Kabir (police)
+        project.cartoonScenes.forEachIndexed { idx, sc ->
+            assertFalse(
+                "Scene #$idx must NOT auto-spawn police/Officer Kabir",
+                sc.actors.any { it.id == "police" || it.id == "officer" }
+            )
+            assertFalse(
+                "Scene #$idx must NOT falsely trigger CROUCH on bank/ledger dialogue",
+                sc.actors.any { it.action == CharacterAction.CROUCH }
+            )
+        }
+        val allowed = setOf("rafiq", "mother", "grandpa")
+        project.cartoonScenes.forEachIndexed { idx, sc ->
+            sc.actors.forEach { a ->
+                assertTrue("Scene #$idx actor '${a.id}' must stay within declared cast", a.id in allowed)
+            }
+        }
+
+        // Verify raw-text conversion also doesn't hijack cast on "officer" / "police" / "friend"
+        val rawCast = MotionXCatalog.findAllCharactersInText(
+            "The officer and police checked our ledger with a friend.",
+            limit = 4,
+            allowRoleWords = false
+        )
+        assertTrue("Role nouns must be ignored when allowRoleWords=false", rawCast.isEmpty())
+
+        // Verify wood_desk, home, and bank render without crashing
+        val bmp = android.graphics.Bitmap.createBitmap(360, 640, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        project.cartoonScenes.forEachIndexed { idx, sc ->
+            val p = project.copy(cartoonScenes = listOf(sc))
+            bmp.eraseColor(android.graphics.Color.BLACK)
+            MotionXRenderer.drawFrame(canvas, 360, 640, p, 1.0f)
+            assertNotEquals("Scene #$idx should draw non-blank pixels", android.graphics.Color.BLACK, bmp.getPixel(180, 320))
+        }
+        MotionXRenderer.clearCaches()
         bmp.recycle()
     }
 }
-

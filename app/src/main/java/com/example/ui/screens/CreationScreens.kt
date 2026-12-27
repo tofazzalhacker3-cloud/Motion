@@ -145,6 +145,18 @@ fun QuickStoryScreen(
                     onClick = { vm.createQuickStoryVideo(topic, mode, ratio) },
                     testTag = "quick_story_create_button"
                 )
+                OutlinedButton(
+                    onClick = {
+                        val tpl = MotionXCatalog.stockTemplates.firstOrNull { it.id == "bangla_rural_story" }
+                            ?: MotionXCatalog.stockTemplates.first()
+                        vm.loadStockTemplate(tpl, openPreview = true)
+                    },
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("launch_bangla_rural_template")
+                ) {
+                    Icon(Icons.Outlined.MovieFilter, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Bangla Rural Story (16:9)")
+                }
             }
         }
     }
@@ -818,6 +830,7 @@ fun AiPromptBuilderScreen(
     var ratio by remember { mutableStateOf(AspectRatio.RATIO_9_16) }
     var theme by remember { mutableStateOf(TextMotionTheme.MAROON) }
     var fullSchema by remember { mutableStateOf(false) }
+    var banglaRuralMode by remember { mutableStateOf(false) }
     var languageMode by remember { mutableStateOf("Auto") }
     var durationMinutes by remember { mutableFloatStateOf(1.0f) }
 
@@ -825,11 +838,14 @@ fun AiPromptBuilderScreen(
         StoryAndJsonEngine.computeDurationPlan(durationMinutes, mode)
     }
 
-    val generatedPrompt = remember(topic, mode, ratio, theme, fullSchema, languageMode, durationMinutes) {
-        if (mode == VideoMode.CARTOON_2D) {
-            StoryAndJsonEngine.buildCartoonAiPrompt(topic, ratio, fullSchema, languageMode, durationMinutes)
-        } else {
-            StoryAndJsonEngine.buildTextMotionAiPrompt(topic, theme, ratio, languageMode, durationMinutes)
+    val generatedPrompt = remember(topic, mode, ratio, theme, fullSchema, banglaRuralMode, languageMode, durationMinutes) {
+        when {
+            mode == VideoMode.CARTOON_2D && banglaRuralMode ->
+                StoryAndJsonEngine.buildBanglaRuralPrompt(topic, durationMinutes)
+            mode == VideoMode.CARTOON_2D ->
+                StoryAndJsonEngine.buildCartoonAiPrompt(topic, ratio, fullSchema, languageMode, durationMinutes)
+            else ->
+                StoryAndJsonEngine.buildTextMotionAiPrompt(topic, theme, ratio, languageMode, durationMinutes)
         }
     }
 
@@ -858,16 +874,36 @@ fun AiPromptBuilderScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     FilterChip(
-                        selected = mode == VideoMode.CARTOON_2D,
-                        onClick = { mode = VideoMode.CARTOON_2D },
+                        selected = mode == VideoMode.CARTOON_2D && !banglaRuralMode,
+                        onClick = {
+                            mode = VideoMode.CARTOON_2D
+                            banglaRuralMode = false
+                        },
                         label = { Text("2D Cartoon JSON") },
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     )
                     FilterChip(
+                        selected = mode == VideoMode.CARTOON_2D && banglaRuralMode,
+                        onClick = {
+                            mode = VideoMode.CARTOON_2D
+                            banglaRuralMode = true
+                            ratio = AspectRatio.RATIO_16_9
+                            languageMode = "Bangla"
+                        },
+                        label = { Text("Bangla Rural Story (16:9)") },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_prompt_bangla_rural")
+                    )
+                    FilterChip(
                         selected = mode == VideoMode.TEXT_MOTION,
-                        onClick = { mode = VideoMode.TEXT_MOTION },
+                        onClick = {
+                            mode = VideoMode.TEXT_MOTION
+                            banglaRuralMode = false
+                        },
                         label = { Text("Text Motion JSON") },
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     )

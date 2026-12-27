@@ -69,6 +69,7 @@ fun PreviewStudioScreen(
     val exportProgress by vm.exportProgress.collectAsState()
     val exportStatus by vm.exportStatus.collectAsState()
     val lastMp4 by vm.lastExportedMp4.collectAsState()
+    val debugRigOverlay by vm.debugRigOverlay.collectAsState()
 
     var openSection by remember { mutableStateOf("export") }
     var selectedQuality by remember { mutableStateOf(ExportQuality.STANDARD) }
@@ -76,7 +77,7 @@ fun PreviewStudioScreen(
 
     val sceneBoundaries = remember(project) {
         val total = project.totalDurationSec.coerceAtLeast(1f)
-        val durations = if (project.mode.isSceneBased) {
+        val durations = if (project.mode == VideoMode.CARTOON_2D) {
             project.cartoonScenes.map { it.durationSec }
         } else {
             project.textMotionScenes.map { it.durationSec }
@@ -101,7 +102,8 @@ fun PreviewStudioScreen(
                 project = project,
                 timeSec = playTime,
                 customCharacters = customChars,
-                audioAmplitude = audioAmplitude
+                audioAmplitude = audioAmplitude,
+                debugRig = debugRigOverlay
             )
         }
 
@@ -145,6 +147,21 @@ fun PreviewStudioScreen(
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         )
                     }
+                    if (project.mode == VideoMode.CARTOON_2D) {
+                        FilterChip(
+                            selected = debugRigOverlay,
+                            onClick = { vm.toggleDebugRigOverlay() },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.AccessibilityNew,
+                                    contentDescription = "Toggle bone and IK debug overlay",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Rig Debug") },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("toggle_debug_rig")
+                        )
+                    }
                 }
             }
         }
@@ -166,11 +183,11 @@ fun PreviewStudioScreen(
                 itemsIndexed(
                     items = (0 until count).toList(),
                     key = { idx, _ ->
-                        if (project.mode.isSceneBased) "c_${project.cartoonScenes[idx].id}"
+                        if (project.mode == VideoMode.CARTOON_2D) "c_${project.cartoonScenes[idx].id}"
                         else "m_${project.textMotionScenes[idx].id}"
                     }
                 ) { idx, _ ->
-                    val label = if (project.mode.isSceneBased) {
+                    val label = if (project.mode == VideoMode.CARTOON_2D) {
                         val sc = project.cartoonScenes[idx]
                         if (sc.isTitleCard) "Title" else "#${idx + 1} ${sc.speaker}"
                     } else {
@@ -240,7 +257,7 @@ fun PreviewStudioScreen(
         }
 
         // 4. SCENE EDITOR & UNDO
-        if (project.mode.isSceneBased && project.cartoonScenes.isNotEmpty()) {
+        if (project.mode == VideoMode.CARTOON_2D && project.cartoonScenes.isNotEmpty()) {
             item {
                 val safeIdx = selectedIdx.coerceIn(0, project.cartoonScenes.lastIndex)
                 val sc = project.cartoonScenes[safeIdx]
@@ -317,6 +334,48 @@ fun PreviewStudioScreen(
                                 },
                                 label = { Text(bg.name) },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                            )
+                        }
+                    }
+
+                    Text("Scene Template", style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SceneTemplateKind.entries.forEach { tpl ->
+                            FilterChip(
+                                selected = sc.template == tpl,
+                                onClick = {
+                                    vm.updateProject { p ->
+                                        p.copy(cartoonScenes = p.cartoonScenes.mapIndexed { i, item ->
+                                            if (i == safeIdx) item.copy(template = tpl) else item
+                                        })
+                                    }
+                                },
+                                label = { Text(tpl.label) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("scene_template_${tpl.id}")
+                            )
+                        }
+                    }
+
+                    Text("Transition", style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SceneTransition.entries.forEach { tr ->
+                            FilterChip(
+                                selected = sc.transition == tr,
+                                onClick = {
+                                    vm.updateProject { p ->
+                                        p.copy(cartoonScenes = p.cartoonScenes.mapIndexed { i, item ->
+                                            if (i == safeIdx) item.copy(transition = tr) else item
+                                        })
+                                    }
+                                },
+                                label = { Text(tr.label) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("scene_transition_${tr.id}")
                             )
                         }
                     }
@@ -405,6 +464,33 @@ fun PreviewStudioScreen(
                             label = { Text(st.label) },
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         )
+                    }
+                }
+
+                Text("Art Look", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val orderedLooks = listOf(ArtLook.BANGLA_FOLK) + ArtLook.entries.filter { it != ArtLook.BANGLA_FOLK }
+                    orderedLooks.forEach { look ->
+                        FilterChip(
+                            selected = project.artLook == look,
+                            onClick = { vm.updateProject { it.copy(artLook = look) } },
+                            label = { Text(look.label) },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("art_look_${look.id}")
+                        )
+                    }
+                }
+
+                if (project.artLook == ArtLook.BANGLA_FOLK) {
+                    OutlinedButton(
+                        onClick = { vm.applyBanglaRuralPreset() },
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("apply_bangla_rural_preset")
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Apply Clean Broadcast Frame (16:9, No Subtitles)")
                     }
                 }
 
@@ -698,15 +784,15 @@ fun VoiceoverScriptScreen(
 
                 Button(
                     onClick = {
-                        if (sourceMode == 0) vm.generateVoiceoverAudioFromScript()
-                        else vm.generateVoiceoverAudioFromRawText(customRawText)
+                        if (sourceMode == 0) vm.requestAiVoiceGeneration(null)
+                        else vm.requestAiVoiceGeneration(customRawText)
                     },
                     enabled = !isSynthesizing,
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("synthesize_voiceover_button")
                 ) {
-                    Icon(Icons.Filled.GraphicEq, contentDescription = null)
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (isSynthesizing) "Synthesizing Voiceover Track..." else "Generate & Attach Voiceover Track")
+                    Text(if (isSynthesizing) "Generating AI Voice..." else "AI Voice Generator (Attach Audio)")
                 }
             }
         }

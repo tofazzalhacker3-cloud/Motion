@@ -13,10 +13,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.example.engine.render.SkeletalRig2D
 import com.example.model.CharacterRig
 import com.example.model.ProjectDocument
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -61,11 +65,11 @@ object Mp4VideoExporter {
         val fileName = "${safeName}_${System.currentTimeMillis()}.mp4"
         val outFile = File(exportDir, fileName)
 
-        // Ensure dimensions are even (required by H.264 hardware encoders)
-        val rawW = (project.aspectRatio.widthPx * quality.scale).roundToInt()
-        val rawH = (project.aspectRatio.heightPx * quality.scale).roundToInt()
-        val width = (rawW / 2) * 2
-        val height = (rawH / 2) * 2
+        // Ensure dimensions are even and >= 16 (required by H.264 hardware encoders)
+        val rawW = (project.aspectRatio.widthPx * quality.scale).roundToInt().coerceAtLeast(16)
+        val rawH = (project.aspectRatio.heightPx * quality.scale).roundToInt().coerceAtLeast(16)
+        val width = ((rawW / 2) * 2).coerceAtLeast(16)
+        val height = ((rawH / 2) * 2).coerceAtLeast(16)
 
         val totalDur = project.totalDurationSec.coerceAtLeast(1.0f)
         val fps = quality.fps
@@ -141,15 +145,21 @@ object Mp4VideoExporter {
 
         fun drainVideo(endOfStream: Boolean) {
             if (endOfStream) videoCodec.signalEndOfInputStream()
+            var emptyEosRetries = 0
             while (true) {
                 val outIdx = videoCodec.dequeueOutputBuffer(videoBufferInfo, if (endOfStream) 10_000 else 0)
                 when {
-                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) break
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (!endOfStream) break
+                        emptyEosRetries++
+                        if (emptyEosRetries > 120) break
+                    }
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         videoTrackIndex = muxer.addTrack(videoCodec.outputFormat)
                         tryStartMuxer()
                     }
                     outIdx >= 0 -> {
+                        emptyEosRetries = 0
                         val encoded = videoCodec.getOutputBuffer(outIdx)!!
                         if ((videoBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && videoBufferInfo.size > 0) {
                             encoded.position(videoBufferInfo.offset)
@@ -212,23 +222,31 @@ object Mp4VideoExporter {
             }
         }
 
+        var exportFailedOrCancelled = false
         try {
             for (frame in 0 until totalFrames) {
-                val timeSec = (frame.toFloat() / fps.toFloat()).coerceAtMost(totalDur)
+                coroutineContext.ensureActive()
+                // Deterministic frame timestamp: always frameIndex / fps
+                val timeSec = SkeletalRig2D.frameTimeSec(frame, fps).coerceAtMost(totalDur)
                 val canvas: Canvas = inputSurface.lockCanvas(null)
                 try {
                     val liveAmp = if (hasVoice) {
-                        val sampleIdx = ((timeSec - project.audioOffsetSec) * AudioStudioEngine.SAMPLE_RATE)
-                            .roundToInt()
-                            .coerceIn(0, (voicePcm!!.size - 1).coerceAtLeast(0))
-                        val winEnd = (sampleIdx + 735).coerceAtMost(voicePcm.size)
-                        var sumSq = 0.0
-                        val count = (winEnd - sampleIdx).coerceAtLeast(1)
-                        for (k in sampleIdx until winEnd) {
-                            val v = voicePcm[k] / 32768.0
-                            sumSq += v * v
+                        val audioTimeSec = timeSec - project.audioOffsetSec
+                        if (audioTimeSec < 0f || audioTimeSec >= (voicePcm!!.size.toFloat() / AudioStudioEngine.SAMPLE_RATE)) {
+                            0f
+                        } else {
+                            val sampleIdx = (audioTimeSec * AudioStudioEngine.SAMPLE_RATE)
+                                .roundToInt()
+                                .coerceIn(0, (voicePcm.size - 1).coerceAtLeast(0))
+                            val winEnd = (sampleIdx + 735).coerceAtMost(voicePcm.size)
+                            var sumSq = 0.0
+                            val count = (winEnd - sampleIdx).coerceAtLeast(1)
+                            for (k in sampleIdx until winEnd) {
+                                val v = voicePcm[k] / 32768.0
+                                sumSq += v * v
+                            }
+                            (kotlin.math.sqrt(sumSq / count) * 4.5).toFloat().coerceIn(0f, 1f)
                         }
-                        (kotlin.math.sqrt(sumSq / count) * 4.5).toFloat().coerceIn(0f, 1f)
                     } else -1f
                     MotionXRenderer.drawFrame(canvas, width, height, project, timeSec, customCharacters, liveAmp)
                 } finally {
@@ -243,16 +261,22 @@ object Mp4VideoExporter {
                 }
             }
 
+            coroutineContext.ensureActive()
             drainVideo(endOfStream = true)
 
             if (audioCodec != null && pcmSamples != null) {
                 onProgress(0.84f, if (hasSfx && hasVoice) "Encoding voiceover + SFX..." else if (hasSfx) "Encoding scene SFX..." else "Encoding voiceover audio...")
                 var offset = 0
                 val chunkSamples = 1024
+                // Reuse a single direct PCM scratch buffer across the entire audio encode loop (zero GC churn)
+                val pcmChunkBuf = ByteBuffer.allocate(chunkSamples * 2).order(ByteOrder.LITTLE_ENDIAN)
+                val pcmChunkArr = pcmChunkBuf.array()
                 var sawInputEOS = false
                 var sawOutputEOS = false
+                var audioEosRetries = 0
 
                 while (!sawOutputEOS) {
+                    coroutineContext.ensureActive()
                     if (!sawInputEOS) {
                         val inIdx = audioCodec.dequeueInputBuffer(10_000)
                         if (inIdx >= 0) {
@@ -267,11 +291,11 @@ object Mp4VideoExporter {
                                 sawInputEOS = true
                             } else {
                                 val count = min(chunkSamples, pcmSamples.size - offset)
-                                val byteBuf = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN)
+                                pcmChunkBuf.clear()
                                 for (i in 0 until count) {
-                                    byteBuf.putShort(pcmSamples[offset + i])
+                                    pcmChunkBuf.putShort(pcmSamples[offset + i])
                                 }
-                                inBuf.put(byteBuf.array())
+                                inBuf.put(pcmChunkArr, 0, count * 2)
                                 val ptsUs = (offset * 1_000_000L) / AudioStudioEngine.SAMPLE_RATE
                                 audioCodec.queueInputBuffer(inIdx, 0, count * 2, ptsUs, 0)
                                 offset += count
@@ -281,11 +305,18 @@ object Mp4VideoExporter {
 
                     val outIdx = audioCodec.dequeueOutputBuffer(audioBufferInfo, 10_000)
                     when {
+                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            if (sawInputEOS) {
+                                audioEosRetries++
+                                if (audioEosRetries > 120) break
+                            }
+                        }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             audioTrackIndex = muxer.addTrack(audioCodec.outputFormat)
                             tryStartMuxer()
                         }
                         outIdx >= 0 -> {
+                            audioEosRetries = 0
                             val encoded = audioCodec.getOutputBuffer(outIdx)!!
                             if ((audioBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && audioBufferInfo.size > 0) {
                                 encoded.position(audioBufferInfo.offset)
@@ -309,11 +340,20 @@ object Mp4VideoExporter {
                     }
                 }
             }
+        } catch (ce: CancellationException) {
+            exportFailedOrCancelled = true
+            throw ce
+        } catch (t: Throwable) {
+            exportFailedOrCancelled = true
+            throw t
         } finally {
             runCatching { videoCodec.stop(); videoCodec.release() }
             runCatching { audioCodec?.stop(); audioCodec?.release() }
             runCatching { inputSurface.release() }
             runCatching { if (muxerStarted) muxer.stop(); muxer.release() }
+            if (exportFailedOrCancelled) {
+                runCatching { if (outFile.exists()) outFile.delete() }
+            }
         }
 
         // Publish MP4 directly into Internal Storage -> Movies/MotionX so Gallery & File Manager show it immediately!
@@ -338,11 +378,18 @@ object Mp4VideoExporter {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val fileName = "${sanitizeFileName(project.title, "motionx")}_thumb_${System.currentTimeMillis()}.png"
         val file = File(exportDir, fileName)
-        val bmp = Bitmap.createBitmap(project.aspectRatio.widthPx, project.aspectRatio.heightPx, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        MotionXRenderer.drawFrame(canvas, bmp.width, bmp.height, project, timeSec, customCharacters)
-        FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
-        bmp.recycle()
+        val bmp = Bitmap.createBitmap(
+            project.aspectRatio.widthPx.coerceAtLeast(16),
+            project.aspectRatio.heightPx.coerceAtLeast(16),
+            Bitmap.Config.ARGB_8888
+        )
+        try {
+            val canvas = Canvas(bmp)
+            MotionXRenderer.drawFrame(canvas, bmp.width, bmp.height, project, timeSec, customCharacters)
+            FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
+        } finally {
+            bmp.recycle()
+        }
         publishToPublicStorage(
             context = context,
             sourceFile = file,

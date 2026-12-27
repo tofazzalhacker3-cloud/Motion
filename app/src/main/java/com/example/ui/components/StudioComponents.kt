@@ -123,7 +123,8 @@ fun MotionXCanvasStage(
     timeSec: Float,
     customCharacters: List<CharacterRig>,
     modifier: Modifier = Modifier,
-    audioAmplitude: Float = -1f
+    audioAmplitude: Float = -1f,
+    debugRig: Boolean = false
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -215,7 +216,8 @@ fun MotionXCanvasStage(
                                 project = project,
                                 timeSec = timeSec,
                                 customCharacters = customCharacters,
-                                audioAmplitude = audioAmplitude
+                                audioAmplitude = audioAmplitude,
+                                debugRig = debugRig
                             )
                         }
                     }
@@ -599,7 +601,6 @@ fun StudioDrawerContent(
 
             val items = listOf(
                 Triple(StudioRoute.HOME, Icons.Outlined.Home, "Studio Desk"),
-                Triple(StudioRoute.CREATE_3D, Icons.Outlined.ViewInAr, "3D Animation"),
                 Triple(StudioRoute.STOCK_LIBRARY, Icons.Outlined.CollectionsBookmark, "Stock Library"),
                 Triple(StudioRoute.CATEGORY_STUDIO, Icons.Outlined.Category, "Genre & Twist"),
                 Triple(StudioRoute.CHARACTER_DESIGNER, Icons.Outlined.Face, "Character Rig"),

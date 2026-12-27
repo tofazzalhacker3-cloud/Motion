@@ -33,6 +33,32 @@ object MotionXCatalog {
 
     val characters: List<CharacterRig> = listOf(
         CharacterRig(
+            id = "rafiq", name = "Rafiq", role = "Rural Lead",
+            outfitKind = OutfitKind.SHIRT, hairStyle = HairStyle.SIDE, hasMoustache = true,
+            skinColor = Color(0xFFF3C9A3), hairColor = Color(0xFF1E1B18), shirtColor = Color(0xFF6B7D5C),
+            secondaryColor = Color(0xFFC94039), pantsColor = Color(0xFF3E4B3C), shoeColor = Color(0xFF3E2E22),
+            defaultDanceStyle = DanceStyle.FOLK
+        ),
+        CharacterRig(
+            id = "sister_rupa", name = "Rupa", role = "Sister", isFemale = true,
+            outfitKind = OutfitKind.SAREE, hairStyle = HairStyle.BUN,
+            skinColor = Color(0xFFF3C9A3), hairColor = Color(0xFF1E1B18), shirtColor = Color(0xFFE8EDE2),
+            secondaryColor = Color(0xFF4E8E99), pantsColor = Color(0xFF4E8E99), shoeColor = Color(0xFF4E342E),
+            defaultDanceStyle = DanceStyle.CLASSICAL
+        ),
+        CharacterRig(
+            id = "elder_man", name = "Abdul Chacha", role = "Village Elder", isElder = true,
+            outfitKind = OutfitKind.TUNIC, hairStyle = HairStyle.CAP, hasBeard = true, hasCap = true,
+            skinColor = Color(0xFFE0BA96), hairColor = Color(0xFFA0A0A4), shirtColor = Color(0xFFF0EDE6),
+            secondaryColor = Color(0xFFD9A943), lungiColor = Color(0xFF6E543D), pantsColor = Color(0xFF6E543D), shoeColor = Color(0xFF3E2E22)
+        ),
+        CharacterRig(
+            id = "child_boy", name = "Babul", role = "Young Boy", isChild = true, scaleFactor = 0.72f,
+            outfitKind = OutfitKind.SHIRT, hairStyle = HairStyle.SIDE,
+            skinColor = Color(0xFFF3C9A3), hairColor = Color(0xFF1E1B18), shirtColor = Color(0xFFE8C458),
+            secondaryColor = Color(0xFFFAF6E6), pantsColor = Color(0xFF3A5678), shoeColor = Color(0xFF3E2E22)
+        ),
+        CharacterRig(
             id = "rafi", name = "Rafi", role = "Lead Hero",
             outfitKind = OutfitKind.SHIRT, hairStyle = HairStyle.SPIKY, pattern = ClothingPattern.CHECK,
             skinColor = Color(0xFFF2B183), hairColor = Color(0xFF17202B), shirtColor = Color(0xFF35A852),
@@ -288,6 +314,9 @@ object MotionXCatalog {
         BackgroundSpec("super", "Supermarket", "City", Color(0xFF0D3B5E), Color(0xFF123F63), Color(0xFFE8EEF2), Color(0xFF1565C0), isIndoor = true),
         BackgroundSpec("school", "School Campus", "Education", Color(0xFF35A7F5), Color(0xFFE8F7FF), Color(0xFF57B93E), Color(0xFFC0392B)),
         BackgroundSpec("classroom", "Classroom", "Education", Color(0xFFFEF9C3), Color(0xFFFEF08A), Color(0xFFCA8A04), Color(0xFF166534), isIndoor = true),
+        BackgroundSpec("river_ghat", "River Ghat (Kheya)", "Village", Color(0xFF9AD0EA), Color(0xFFE7F5FA), Color(0xFF59A9CC), Color(0xFFC7BAAB)),
+        BackgroundSpec("wood_desk", "Wood Desk Close-Up", "Indoor", Color(0xFF8F653E), Color(0xFF6E4E34), Color(0xFF8F653E), Color(0xFFDDE7D4), isIndoor = true),
+        BackgroundSpec("interior_blue", "Somber Blue Room", "Indoor", Color(0xFF5B7394), Color(0xFF3B4756), Color(0xFF8F653E), Color(0xFFF5C852), isIndoor = true, isNight = true),
         BackgroundSpec("river", "Riverbank", "Nature", Color(0xFF35A7F5), Color(0xFFE8F7FF), Color(0xFF1D9BF0), Color(0xFF8D5524)),
         BackgroundSpec("pond", "Lotus Pond", "Nature", Color(0xFF35A7F5), Color(0xFFA8DCFF), Color(0xFF3D6B5E), Color(0xFFC39BD3)),
         BackgroundSpec("city_street", "City Avenue", "City", Color(0xFF35A7F5), Color(0xFFA8DCFF), Color(0xFF37474F), Color(0xFFFFD60A)),
@@ -392,6 +421,123 @@ object MotionXCatalog {
     }
 
     val stockTemplates: List<StockStoryTemplate> = listOf(
+        StockStoryTemplate(
+            id = "bangla_rural_story",
+            title = "ভাঙা বাড়ির চিঠি",
+            genre = StoryGenre.LIFE,
+            aspectRatio = AspectRatio.RATIO_16_9,
+            mode = VideoMode.CARTOON_2D,
+            summary = "Flagship Bangla Rural Story (16:9): Day courtyard, Sunset two-shot dialogue, Storm rain, Bengali year jump, Stamp deed close-up, River Ghat & Starry Navy Outro.",
+            scenes = listOf(
+                CartoonScene(
+                    chapter = "পর্ব ১",
+                    speaker = "Rafiq",
+                    text = "চার বছর পর আজ আবার এই পুরোনো উঠানে পা রাখলাম।",
+                    voiceText = "চার বছর পর... আজ আবার এই পুরোনো উঠানে পা রাখলাম।",
+                    emotion = CharacterEmotion.EMOTIONAL,
+                    bgId = "courtyard",
+                    timeOfDay = TimeOfDay.DAY,
+                    durationSec = 4.6f,
+                    template = SceneTemplateKind.COURTYARD,
+                    transition = SceneTransition.CROSS_DISSOLVE,
+                    props = listOf("kalash", "trunk"),
+                    actors = listOf(
+                        ActorSpec("rafiq", "Rafiq", 0.34f, action = CharacterAction.WALK, emotion = CharacterEmotion.EMOTIONAL),
+                        ActorSpec("child_boy", "Babul", 0.68f, action = CharacterAction.WAVE, emotion = CharacterEmotion.HAPPY, facingLeft = true)
+                    )
+                ),
+                CartoonScene(
+                    chapter = "পর্ব ১",
+                    speaker = "Rupa",
+                    text = "ভাইয়া, বাবা যাওয়ার আগে এই দলিলটা আমার হাতে রেখে গিয়েছিলেন।",
+                    voiceText = "ভাইয়া... বাবা যাওয়ার আগে এই দলিলটা আমার হাতে রেখে গিয়েছিলেন।",
+                    emotion = CharacterEmotion.SAD,
+                    bgId = "courtyard",
+                    timeOfDay = TimeOfDay.SUNSET,
+                    durationSec = 5.0f,
+                    template = SceneTemplateKind.TWO_SHOT,
+                    transition = SceneTransition.CROSS_DISSOLVE,
+                    props = listOf("kalash", "lantern"),
+                    actors = listOf(
+                        ActorSpec("sister_rupa", "Rupa", 0.34f, action = CharacterAction.TALK, emotion = CharacterEmotion.SAD),
+                        ActorSpec("rafiq", "Rafiq", 0.68f, action = CharacterAction.IDLE, emotion = CharacterEmotion.WORRIED, facingLeft = true)
+                    )
+                ),
+                CartoonScene(
+                    chapter = "পর্ব ১",
+                    speaker = "Narrator",
+                    text = "সেই রাতে কালবৈশাখী ঝড়ে পুরো গ্রাম ভেসে যাওয়ার উপক্রম হলো।",
+                    voiceText = "সেই রাতে কালবৈশাখী ঝড়ে... পুরো গ্রাম ভেসে যাওয়ার উপক্রম হলো।",
+                    emotion = CharacterEmotion.FEAR,
+                    bgId = "courtyard",
+                    timeOfDay = TimeOfDay.RAIN,
+                    durationSec = 4.4f,
+                    template = SceneTemplateKind.STORM_RAIN,
+                    transition = SceneTransition.CROSS_DISSOLVE,
+                    props = listOf("lantern", "flood"),
+                    sfxTags = listOf("rain", "thunder"),
+                    actors = listOf(
+                        ActorSpec("elder_man", "Abdul Chacha", 0.50f, action = CharacterAction.CARRY, emotion = CharacterEmotion.WORRIED)
+                    )
+                ),
+                CartoonScene(
+                    chapter = "পর্ব ২",
+                    speaker = "Narrator",
+                    text = "সময় থেমে থাকেনি, বদলে গেছে চারটি বছর।",
+                    voiceText = "সময় থেমে থাকেনি... বদলে গেছে চারটি বছর।",
+                    emotion = CharacterEmotion.EMOTIONAL,
+                    bgId = "river_ghat",
+                    timeOfDay = TimeOfDay.NIGHT,
+                    durationSec = 3.8f,
+                    template = SceneTemplateKind.YEAR_COUNTER,
+                    transition = SceneTransition.DIP_TO_BLACK,
+                    yearFrom = "2021",
+                    yearTo = "2025"
+                ),
+                CartoonScene(
+                    chapter = "পর্ব ২",
+                    speaker = "Narrator",
+                    text = "পুরোনো স্ট্যাম্প কাগজের কোণে আজও বাবার স্বাক্ষর অক্ষত আছে।",
+                    voiceText = "পুরোনো স্ট্যাম্প কাগজের কোণে... আজও বাবার স্বাক্ষর অক্ষত আছে।",
+                    emotion = CharacterEmotion.SURPRISE,
+                    bgId = "wood_desk",
+                    durationSec = 4.8f,
+                    template = SceneTemplateKind.DOCUMENT_CLOSEUP,
+                    transition = SceneTransition.HARD_CUT,
+                    documentTitle = "জমির দলিল ও অঙ্গীকারনামা",
+                    documentBody = "আমার অবর্তমানে এই ভিটেমাটি ও পুকুর রফিক ও রূপার যৌথ নামে সংরক্ষিত থাকিবে।"
+                ),
+                CartoonScene(
+                    chapter = "পর্ব ২",
+                    speaker = "Rafiq",
+                    text = "আর কখনো দূরে যাবো না রূপা, এই নদীর ঘাটই আমাদের ঠিকানা।",
+                    voiceText = "আর কখনো দূরে যাবো না রূপা... এই নদীর ঘাটই আমাদের ঠিকানা।",
+                    emotion = CharacterEmotion.HAPPY,
+                    bgId = "river_ghat",
+                    timeOfDay = TimeOfDay.SUNSET,
+                    durationSec = 5.0f,
+                    template = SceneTemplateKind.RIVER_GHAT,
+                    transition = SceneTransition.CROSS_DISSOLVE,
+                    props = listOf("bag"),
+                    actors = listOf(
+                        ActorSpec("rafiq", "Rafiq", 0.34f, action = CharacterAction.TALK, emotion = CharacterEmotion.HAPPY),
+                        ActorSpec("sister_rupa", "Rupa", 0.66f, action = CharacterAction.IDLE, emotion = CharacterEmotion.HAPPY, facingLeft = true)
+                    )
+                ),
+                CartoonScene(
+                    speaker = "Narrator",
+                    text = "সম্পর্ক ভেঙে গেলেও ভালোবাসার স্মৃতি কখনো মরে না।",
+                    voiceText = "এই গল্পটি আপনার কেমন লাগলো, কমেন্টে জানিয়ে দিন।",
+                    emotion = CharacterEmotion.EMOTIONAL,
+                    bgId = "courtyard",
+                    durationSec = 5.0f,
+                    template = SceneTemplateKind.END_CARD,
+                    transition = SceneTransition.DIP_TO_BLACK,
+                    endCardCta = "এই গল্পটি আপনার কেমন লাগলো?",
+                    endCardQuote = "সম্পর্ক ভেঙে গেলেও ভালোবাসার স্মৃতি কখনো মরে না।\nপরবর্তী পর্ব দেখতে সাবস্ক্রাইব করুন।"
+                )
+            )
+        ),
         StockStoryTemplate(
             id = "village_school",
             title = "The Village School Dream",
@@ -790,6 +936,10 @@ object MotionXCatalog {
 
     private val castKeywords: List<Pair<String, String>> = listOf(
         // Leads & Family
+        "rafiq" to "rafiq", "rafiq" to "রফিক", "rafiq" to "ভাইয়া", "rafiq" to "ভাইয়া",
+        "sister_rupa" to "sister_rupa", "sister_rupa" to "রূপা", "sister_rupa" to "রুপা", "sister_rupa" to "বোন",
+        "elder_man" to "elder_man", "elder_man" to "abdul", "elder_man" to "আব্দুল", "elder_man" to "চাচা",
+        "child_boy" to "child_boy", "child_boy" to "babul", "child_boy" to "বাবুল",
         "rafi" to "rafi", "rafi" to "রফি", "rafi" to "রাফি", "rafi" to "hero", "rafi" to "boy",
         "mina" to "mina", "mina" to "মিনা", "mina" to "meena", "mina" to "মীনা",
         "sumon" to "sumon", "sumon" to "সুমন", "sumon" to "friend", "sumon" to "বন্ধু",
@@ -912,12 +1062,27 @@ object MotionXCatalog {
         return characters.firstOrNull { it.id == bestId } ?: characters.first()
     }
 
-    fun findAllCharactersInText(text: String, excludeIds: Set<String> = emptySet(), limit: Int = 4): List<CharacterRig> {
+    private val genericRoleKeywords: Set<String> = setOf(
+        "hero", "boy", "friend", "officer", "inspector", "police", "constable",
+        "leader", "babu", "builder", "artisan", "courier", "delivery", "cook",
+        "chairman", "member", "student", "physician", "doctor", "nurse", "lawyer",
+        "advocate", "judge", "justice", "scientist", "reporter", "journalist",
+        "driver", "boatman", "farmer", "shopkeeper", "lender", "aunt", "husband",
+        "groom", "bride", "sir", "madam", "teacher", "mom", "dad", "baba"
+    )
+
+    fun findAllCharactersInText(
+        text: String,
+        excludeIds: Set<String> = emptySet(),
+        limit: Int = 4,
+        allowRoleWords: Boolean = true
+    ): List<CharacterRig> {
         val raw = normalizeMatchText(text)
         val q = raw.lowercase()
         val earliestById = mutableMapOf<String, Int>()
         for ((id, kw) in castKeywords) {
             if (id in excludeIds) continue
+            if (!allowRoleWords && kw.lowercase() in genericRoleKeywords) continue
             val idx = findKeywordIndex(raw, q, kw)
             if (idx >= 0) {
                 val prev = earliestById[id]
@@ -959,6 +1124,9 @@ object MotionXCatalog {
         "classroom" to "শ্রেণিকক্ষ", "classroom" to "ক্লাসরুম", "classroom" to "ব্ল্যাকবোর্ড", "classroom" to "classroom", "classroom" to "blackboard",
         "school" to "বিদ্যালয়", "school" to "স্কুল", "school" to "পাঠশালা", "school" to "school", "school" to "campus", "school" to "iskul",
         "pond" to "পুকুর", "pond" to "ডোবা", "pond" to "পুকুরঘাট", "pond" to "pond",
+        "river_ghat" to "খেয়া ঘাট", "river_ghat" to "river ghat", "river_ghat" to "kheya",
+        "wood_desk" to "wood desk", "wood_desk" to "কাঠের টেবিল", "wood_desk" to "ডেস্ক",
+        "interior_blue" to "interior blue", "interior_blue" to "নীল ঘর", "interior_blue" to "somber room",
         "river" to "নদীর ঘাট", "river" to "নদী", "river" to "নদীর", "river" to "ঘাট", "river" to "খাল", "river" to "riverbank", "river" to "river", "river" to "nodi",
         "bridge" to "সেতু", "bridge" to "ব্রিজ", "bridge" to "সাঁকো", "bridge" to "bridge",
         "storeroom" to "আচার বানান", "storeroom" to "স্টোররুম", "storeroom" to "ভান্ডারঘর", "storeroom" to "pantry", "storeroom" to "storeroom",
@@ -975,7 +1143,7 @@ object MotionXCatalog {
         "field" to "ধানক্ষেত", "field" to "ফসলের মাঠ", "field" to "ক্ষেত", "field" to "মাঠ", "field" to "rice field", "field" to "paddy field", "field" to "meadow", "field" to "field",
         "forest" to "জঙ্গল", "forest" to "গহীন বন", "forest" to "forest", "forest" to "jungle", "forest" to "woods",
         "city_street" to "শহরের রাস্তা", "city_street" to "রাজপথ", "city_street" to "রাস্তা", "city_street" to "সড়ক", "city_street" to "শহর", "city_street" to "city street", "city_street" to "street", "city_street" to "city", "city_street" to "avenue",
-        "night_road" to "অন্ধকার রাস্তা", "night_road" to "গভীর রাত", "night_road" to "মধ্যরাত", "night_road" to "midnight", "night_road" to "night road", "night_road" to "dark lane",
+        "night_road" to "অন্ধকার রাস্তা", "night_road" to "রাতের রাস্তা", "night_road" to "night road", "night_road" to "dark lane", "night_road" to "dark road",
         "courtyard" to "উঠান", "courtyard" to "উঠোন", "courtyard" to "আঙিনা", "courtyard" to "বাড়ি", "courtyard" to "courtyard", "courtyard" to "bari",
         "village" to "গ্রাম", "village" to "পাড়া", "village" to "village", "village" to "gram",
         "home" to "ঘর", "home" to "বাসা", "home" to "ফ্ল্যাট", "home" to "apartment", "home" to "home", "home" to "house"
@@ -1029,12 +1197,7 @@ object MotionXCatalog {
                 bestId = id
             }
         }
-        if (bestId != null) return bestId
-
-        if (findKeywordIndex(raw, s, "রাত") >= 0 || findKeywordIndex(raw, s, "night") >= 0 || findKeywordIndex(raw, s, "raat") >= 0) {
-            return "night_road"
-        }
-        return null
+        return bestId
     }
 
     fun detectBackgroundId(placeOrText: String, fallback: String = "courtyard"): String =

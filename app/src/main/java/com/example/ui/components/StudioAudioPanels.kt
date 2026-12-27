@@ -158,21 +158,36 @@ fun ExportShareAccordion(
             Text(exportStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
 
-        AccentPrimaryButton(
-            text = if (isExporting) "Exporting MP4..." else "Export to Movies/MotionX",
-            icon = Icons.Filled.Download,
-            enabled = !isExporting,
-            onClick = {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
-                    ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AccentPrimaryButton(
+                text = if (isExporting) "Exporting MP4..." else "Export to Movies/MotionX",
+                icon = Icons.Filled.Download,
+                enabled = !isExporting,
+                onClick = {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                        ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        legacyWriteLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    } else {
+                        vm.exportMp4(selectedQuality)
+                    }
+                },
+                modifier = Modifier.weight(1f),
+                testTag = "export_mp4_button"
+            )
+            if (isExporting) {
+                OutlinedButton(
+                    onClick = { vm.cancelExport() },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("cancel_export_button")
                 ) {
-                    legacyWriteLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                } else {
-                    vm.exportMp4(selectedQuality)
+                    Text("Cancel")
                 }
-            },
-            testTag = "export_mp4_button"
-        )
+            }
+        }
 
         lastMp4?.let {
             if (!savedPath.isNullOrBlank()) {
@@ -307,13 +322,13 @@ fun VoiceoverScriptAccordion(
         }
 
         Button(
-            onClick = { vm.generateVoiceoverAudioFromScript() },
+            onClick = { vm.requestAiVoiceGeneration(null) },
             enabled = !isSynthesizing,
             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("gen_voiceover_btn")
         ) {
             Icon(Icons.Filled.AutoAwesome, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text(if (isSynthesizing) "Synthesizing Voiceover..." else "Generate Slower Emotion Audio Track")
+            Text(if (isSynthesizing) "Generating AI Voice..." else "Generate AI Voiceover Track")
         }
 
         OutlinedButton(
@@ -416,14 +431,14 @@ fun AudioVoiceStudioAccordion(
         }
 
         Button(
-            onClick = { vm.generateVoiceoverAudioFromScript() },
+            onClick = { vm.requestAiVoiceGeneration(null) },
             enabled = !isSynthesizing,
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("audio_auto_tts_btn")
         ) {
             Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text(if (isSynthesizing) "Synthesizing Voiceover..." else "Generate AI TTS Voiceover Track")
+            Text(if (isSynthesizing) "Generating AI Voice..." else "AI Voice Generator (Boy/Girl/Old/Ghost)")
         }
 
         if (project.audioPath != null) {

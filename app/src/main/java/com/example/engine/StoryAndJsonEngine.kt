@@ -89,7 +89,7 @@ object StoryAndJsonEngine {
      */
     fun buildCleanVoiceoverScript(project: ProjectDocument): String {
         val rawLines = when (project.mode) {
-            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.cartoonScenes
+            VideoMode.CARTOON_2D -> project.cartoonScenes
                 .filter { !it.isTitleCard }
                 .map { it.spokenLine }
             VideoMode.TEXT_MOTION -> project.textMotionScenes
@@ -140,7 +140,7 @@ object StoryAndJsonEngine {
         val entries = mutableListOf<VoiceoverInputEntry>()
         var cursor = 0f
         when (project.mode) {
-            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> {
+            VideoMode.CARTOON_2D -> {
                 project.cartoonScenes.forEach { sc ->
                     val dur = sc.durationSec.coerceAtLeast(0.4f)
                     if (!sc.isTitleCard && sc.spokenLine.isNotBlank()) {
@@ -403,26 +403,25 @@ object StoryAndJsonEngine {
             JSONObject(jsonSlice)
         }
 
-        val scenesArray = rootObj.optJSONArray("scenes")
-            ?: rootObj.optJSONArray("scene")
-            ?: throw IllegalArgumentException("JSON must include a 'scenes' array.")
-        require(scenesArray.length() > 0) { "'scenes' array cannot be empty." }
-
-        val modeHint = rootObj.optString("mode").ifBlank { rootObj.optString("style") }.trim().lowercase()
-        val is3D = modeHint == "3d" || modeHint == "animation_3d" || modeHint == "3d_animation" ||
-            modeHint.contains("3d") || rootObj.optBoolean("is3D", false)
+        val rawScenesValue = when {
+            rootObj.has("scenes") -> rootObj.get("scenes")
+            rootObj.has("scene") -> rootObj.get("scene")
+            else -> throw IllegalArgumentException("Schema error: JSON must include a 'scenes' array.")
+        }
+        val scenesArray = rawScenesValue as? JSONArray
+            ?: throw IllegalArgumentException("Schema error: 'scenes' must be a JSON array, not ${rawScenesValue::class.simpleName}.")
+        require(scenesArray.length() > 0) { "Schema error: 'scenes' array cannot be empty." }
 
         // Check if this is a Text Motion JSON (has "theme" or scene "type" matching motion blocks)
         val firstScene = scenesArray.optJSONObject(0)
-        val isTextMotion = !is3D && (rootObj.has("theme") ||
-            (firstScene != null && firstScene.has("type") && !firstScene.has("actors") && !firstScene.has("bg")))
+        val isTextMotion = rootObj.has("theme") ||
+            (firstScene != null && firstScene.has("type") && !firstScene.has("actors") && !firstScene.has("bg"))
 
         if (isTextMotion) {
             return parseTextMotionJson(rootObj, scenesArray, fallbackRatio)
         }
 
-        val doc = parseCartoonJson(rootObj, scenesArray, fallbackRatio)
-        return if (is3D) doc.copy(mode = VideoMode.ANIMATION_3D) else doc
+        return parseCartoonJson(rootObj, scenesArray, fallbackRatio)
     }
 
     private fun parseTextMotionJson(
@@ -506,6 +505,17 @@ object StoryAndJsonEngine {
             .ifBlank { rootObj.optString("ratio") }
             .ifBlank { rootObj.optString("format") }
         val ratio = if (ratioRaw.isNotBlank()) AspectRatio.fromString(ratioRaw) else fallbackRatio
+        val styleRaw = rootObj.optString("artLook").ifBlank { rootObj.optString("style") }.trim()
+        val parsedArtLook = when {
+            styleRaw.equals("bangla_folk", true) || styleRaw.equals("BANGLA_FOLK", true) || styleRaw.contains("bangla", true) || styleRaw.contains("folk", true) -> ArtLook.BANGLA_FOLK
+            styleRaw.isNotBlank() -> runCatching { ArtLook.valueOf(styleRaw.uppercase()) }.getOrDefault(ArtLook.DEPTH)
+            else -> ArtLook.DEPTH
+        }
+        val defaultSubtitleEnabled = if (rootObj.has("subtitleEnabled")) {
+            rootObj.optBoolean("subtitleEnabled", parsedArtLook != ArtLook.BANGLA_FOLK)
+        } else {
+            parsedArtLook != ArtLook.BANGLA_FOLK
+        }
 
         val charNameMap = mutableMapOf<String, String>()
         val charsArr = rootObj.optJSONArray("characters")
@@ -521,6 +531,7 @@ object StoryAndJsonEngine {
         val parsedScenes = mutableListOf<CartoonScene>()
         var prevBg = ""
         var prevEmo: CharacterEmotion? = null
+        var prevTimeOfDay: TimeOfDay? = null
         val stageSlots = mutableMapOf<String, Float>()
 
         for (i in 0 until scenesArray.length().coerceAtMost(200)) {
@@ -535,12 +546,14 @@ object StoryAndJsonEngine {
                         cameraMove = CameraMove.AUTO,
                         prevEmotion = prevEmo,
                         prevBgId = prevBg,
+                        prevTimeOfDay = prevTimeOfDay,
                         sceneIndex = i,
                         totalScenes = scenesArray.length(),
                         stageSlots = stageSlots
                     )
                     prevBg = sc.bgId
                     prevEmo = sc.emotion
+                    prevTimeOfDay = sc.timeOfDay
                     parsedScenes.add(sc)
                 }
                 continue
@@ -600,6 +613,12 @@ object StoryAndJsonEngine {
                         val x = stageSlots.getOrPut(rig.id) { 0.5f }
                         listOf(ActorSpec(rig.id, if (isNarratorSpeaker(speakerName)) rig.name else speakerName, x, action = CharacterAction.TALK, emotion = emo, facingLeft = x > 0.55f))
                     }
+                    val resolvedTod = detectTimeOfDayExtreme(
+                        text = "$place $dText",
+                        bgId = resolvedBg,
+                        fallback = prevTimeOfDay ?: TimeOfDay.DAY
+                    )
+                    prevTimeOfDay = resolvedTod
                     val (autoShot, autoMove) = detectCameraExtreme(dText, emo, actorsForTurn.size, resolvedBg != prevBg)
                     prevBg = resolvedBg
                     parsedScenes.add(
@@ -616,7 +635,7 @@ object StoryAndJsonEngine {
                             actors = actorsForTurn,
                             animals = detectAnimalsExtreme(dText),
                             vehicles = detectVehiclesExtreme(dText),
-                            timeOfDay = detectTimeOfDayExtreme(dText, resolvedBg),
+                            timeOfDay = resolvedTod,
                             motionGraphic = autoDetectMotionGraphic(dText, speakerName),
                             timeLabel = extractTimeLabel(dText),
                             locationLabel = extractLocationLabel(dText, resolvedBg)
@@ -664,7 +683,15 @@ object StoryAndJsonEngine {
             val bgId = inferredBg ?: prevBg.ifBlank { "courtyard" }
 
             val actors = mutableListOf<ActorSpec>()
-            val actorsArr = rawObj.optJSONArray("actors") ?: rawObj.optJSONArray("characters")
+            val rawActorsField = when {
+                rawObj.has("actors") -> rawObj.get("actors")
+                rawObj.has("characters") -> rawObj.get("characters")
+                else -> null
+            }
+            if (rawActorsField != null && rawActorsField !is JSONArray) {
+                throw IllegalArgumentException("Schema error at scenes[$i]: 'actors' must be a JSON array.")
+            }
+            val actorsArr = rawActorsField as? JSONArray
             if (actorsArr != null) {
                 val totalActors = actorsArr.length()
                 for (aIdx in 0 until totalActors) {
@@ -682,7 +709,10 @@ object StoryAndJsonEngine {
                     val nameRaw = aObj.optString("name").ifBlank { charNameMap[idRaw] ?: idRaw }
                     val rig = MotionXCatalog.findCharacterByNameOrId(idRaw.ifBlank { nameRaw })
                     val xVal = if (aObj.has("x")) {
-                        val rawX = aObj.optDouble("x", 0.5).toFloat()
+                        val rawX = aObj.optDouble("x", Double.NaN).toFloat()
+                        if (!rawX.isFinite()) {
+                            throw IllegalArgumentException("Schema error at scenes[$i].actors[$aIdx].x: must be a valid finite number.")
+                        }
                         if (rawX > 1f) (rawX / 100f).coerceIn(0.12f, 0.88f) else rawX.coerceIn(0.12f, 0.88f)
                     } else defaultActorX(aIdx, totalActors)
 
@@ -697,6 +727,11 @@ object StoryAndJsonEngine {
                         detectActionExtreme(text, resolvedEmo)
                     }
                     val actorDance = DanceStyle.fromString(aObj.optString("danceStyle").ifBlank { aObj.optString("dance_style") })
+                    val defaultFacing = if (resolvedAction == CharacterAction.RUN || resolvedAction == CharacterAction.WALK) {
+                        false
+                    } else {
+                        xVal > 0.55f
+                    }
                     actors.add(
                         ActorSpec(
                             id = rig.id,
@@ -706,7 +741,7 @@ object StoryAndJsonEngine {
                             scale = aObj.optDouble("scale", 1.0).toFloat().coerceIn(0.65f, 1.4f),
                             action = resolvedAction,
                             emotion = resolvedEmo,
-                            facingLeft = aObj.optBoolean("facingLeft", xVal > 0.55f),
+                            facingLeft = if (aObj.has("facingLeft")) aObj.optBoolean("facingLeft") else defaultFacing,
                             danceStyle = actorDance
                         )
                     )
@@ -714,9 +749,12 @@ object StoryAndJsonEngine {
             }
 
             if (actors.isEmpty()) {
-                val mentioned = MotionXCatalog.findAllCharactersInText("$speaker $text", limit = 3)
+                val mentioned = MotionXCatalog.findAllCharactersInText(text, limit = 3, allowRoleWords = false)
+                    .filter { charNameMap.isEmpty() || it.id in charNameMap.keys || charNameMap.values.any { n -> n.equals(it.name, true) } }
                 val leadRig = if (isNarratorSpeaker(speaker)) {
-                    mentioned.firstOrNull() ?: MotionXCatalog.findCharacterByNameOrId(text)
+                    mentioned.firstOrNull()
+                        ?: charNameMap.keys.firstOrNull()?.let { MotionXCatalog.findCharacterByNameOrId(it) }
+                        ?: MotionXCatalog.findCharacterByNameOrId(text)
                 } else {
                     MotionXCatalog.findCharacterByNameOrId(speaker)
                 }
@@ -724,17 +762,21 @@ object StoryAndJsonEngine {
                 val positioned = assignStableActorSlots(combined, stageSlots)
                 val leadX = positioned.firstOrNull { it.first.id == leadRig.id }?.second ?: 0.5f
                 val partnerX = positioned.firstOrNull { it.first.id != leadRig.id }?.second
+                val autoAction = detectActionExtreme(text, emotion)
+                val sharedLocomotion = autoAction == CharacterAction.RUN || autoAction == CharacterAction.WALK
+                val travelFacingLeft = false
                 positioned.forEach { (rig, x) ->
                     val isLead = rig.id == leadRig.id
-                    val act = if (isLead && !isNarratorSpeaker(speaker)) {
-                        val da = detectActionExtreme(text, emotion)
-                        if (da in setOf(CharacterAction.IDLE, CharacterAction.THINK)) CharacterAction.TALK else da
-                    } else if (isLead) {
-                        detectActionExtreme(text, emotion)
-                    } else {
-                        CharacterAction.IDLE
+                    val act = when {
+                        sharedLocomotion -> autoAction
+                        isLead && !isNarratorSpeaker(speaker) -> {
+                            if (autoAction in setOf(CharacterAction.IDLE, CharacterAction.THINK)) CharacterAction.TALK else autoAction
+                        }
+                        isLead -> autoAction
+                        else -> CharacterAction.IDLE
                     }
                     val facingLeft = when {
+                        sharedLocomotion -> travelFacingLeft
                         isLead && partnerX != null -> x > partnerX
                         !isLead -> x > leadX
                         else -> x > 0.55f
@@ -767,7 +809,14 @@ object StoryAndJsonEngine {
             val move = if (parsedMove == CameraMove.AUTO) autoMove else parsedMove
             val effect = CameraEffect.fromString(camObj?.optString("effect") ?: rawObj.optString("effect"))
 
-            val durRaw = rawObj.optDouble("duration", rawObj.optDouble("durationSec", rawObj.optDouble("dur", -1.0))).toFloat()
+            val durKey = listOf("duration", "durationSec", "dur").firstOrNull { rawObj.has(it) }
+            val durRaw = if (durKey != null) {
+                val d = rawObj.optDouble(durKey, Double.NaN).toFloat()
+                if (!d.isFinite()) {
+                    throw IllegalArgumentException("Schema error at scenes[$i].$durKey: must be a valid finite number.")
+                }
+                d
+            } else -1f
             val duration = if (durRaw > 0.5f) durRaw.coerceIn(1.5f, 18f) else estimateDurationExtreme(text, emotion)
 
             val mgObj = rawObj.optJSONObject("motion_graphics") ?: rawObj.optJSONObject("motionGraphics")
@@ -777,7 +826,8 @@ object StoryAndJsonEngine {
 
             val todRaw = rawObj.optString("timeOfDay")
             val timeOfDay = runCatching { TimeOfDay.valueOf(todRaw.uppercase()) }.getOrNull()
-                ?: detectTimeOfDayExtreme(text, bgId)
+                ?: detectTimeOfDayExtreme("$bgQuery $text", bgId, fallback = prevTimeOfDay ?: TimeOfDay.DAY)
+            prevTimeOfDay = timeOfDay
 
             val explicitAnimals = parseStringArray(rawObj.optJSONArray("animals"))
             val animals = if (explicitAnimals.isNotEmpty()) explicitAnimals else detectAnimalsExtreme(text)
@@ -802,6 +852,16 @@ object StoryAndJsonEngine {
             }
             val spStart = rawObj.optDouble("speechStartSec", -1.0).toFloat()
             val spEnd = rawObj.optDouble("speechEndSec", -1.0).toFloat()
+            val templateKind = SceneTemplateKind.fromString(rawObj.optString("template"))
+            val transitionKind = SceneTransition.fromString(rawObj.optString("transition"))
+            val yearFrom = rawObj.optString("yearFrom").ifBlank { rawObj.optString("year_from") }
+            val yearTo = rawObj.optString("yearTo").ifBlank { rawObj.optString("year_to") }
+            val thoughtText = rawObj.optString("thoughtText").ifBlank { rawObj.optString("thought_text") }
+            val documentTitle = rawObj.optString("documentTitle").ifBlank { rawObj.optString("document_title") }
+            val documentBody = rawObj.optString("documentBody").ifBlank { rawObj.optString("document_body") }
+            val endCardQuote = rawObj.optString("endCardQuote").ifBlank { rawObj.optString("end_card_quote") }
+            val endCardCta = rawObj.optString("endCardCta").ifBlank { rawObj.optString("end_card_cta") }
+            val splitRightBgId = rawObj.optString("splitRightBgId").ifBlank { rawObj.optString("split_right_bg") }
 
             parsedScenes.add(
                 CartoonScene(
@@ -831,7 +891,17 @@ object StoryAndJsonEngine {
                     danceStyle = sceneDance,
                     sfxTags = sfxList,
                     speechStartSec = spStart,
-                    speechEndSec = spEnd
+                    speechEndSec = spEnd,
+                    template = templateKind,
+                    transition = transitionKind,
+                    yearFrom = yearFrom,
+                    yearTo = yearTo,
+                    thoughtText = thoughtText,
+                    documentTitle = documentTitle,
+                    documentBody = documentBody,
+                    endCardQuote = endCardQuote,
+                    endCardCta = endCardCta,
+                    splitRightBgId = splitRightBgId
                 )
             )
         }
@@ -842,6 +912,8 @@ object StoryAndJsonEngine {
             title = title,
             mode = VideoMode.CARTOON_2D,
             aspectRatio = ratio,
+            artLook = parsedArtLook,
+            subtitleEnabled = defaultSubtitleEnabled,
             cartoonScenes = parsedScenes,
             voiceoverSpeed = 0.84f
         )
@@ -964,6 +1036,7 @@ object StoryAndJsonEngine {
 
         var prevEmo: CharacterEmotion? = null
         var prevBg = defaultBgId
+        var prevTimeOfDay: TimeOfDay? = detectTimeOfDayOrNull(title, defaultBgId)
         var prevSpeaker = ""
         val stageSlots = mutableMapOf<String, Float>()
         lines.forEachIndexed { idx, line ->
@@ -976,6 +1049,7 @@ object StoryAndJsonEngine {
                         text = ch,
                         voiceText = ch,
                         bgId = prevBg,
+                        timeOfDay = prevTimeOfDay ?: TimeOfDay.DAY,
                         durationSec = 2.5f,
                         cameraShot = CameraShot.ESTABLISH
                     )
@@ -994,6 +1068,7 @@ object StoryAndJsonEngine {
                     cameraMove = cameraMove,
                     prevEmotion = prevEmo,
                     prevBgId = prevBg,
+                    prevTimeOfDay = prevTimeOfDay,
                     sceneIndex = idx,
                     totalScenes = lines.size,
                     prevSpeaker = prevSpeaker,
@@ -1002,6 +1077,7 @@ object StoryAndJsonEngine {
                 )
                 prevEmo = sc.emotion
                 prevBg = sc.bgId
+                prevTimeOfDay = sc.timeOfDay
                 if (!isNarratorSpeaker(sc.speaker)) prevSpeaker = sc.speaker
                 scenes.add(sc)
             }
@@ -1081,6 +1157,7 @@ object StoryAndJsonEngine {
         cameraMove: CameraMove = CameraMove.AUTO,
         prevEmotion: CharacterEmotion? = null,
         prevBgId: String = "",
+        prevTimeOfDay: TimeOfDay? = null,
         sceneIndex: Int = 0,
         totalScenes: Int = 1,
         prevSpeaker: String = "",
@@ -1108,9 +1185,9 @@ object StoryAndJsonEngine {
                 ?: prevBgId.ifBlank { defaultBgId }
         }
 
-        val mentioned = MotionXCatalog.findAllCharactersInText(dialogue, limit = 3)
+        val mentioned = MotionXCatalog.findAllCharactersInText(dialogue, limit = 3, allowRoleWords = false)
         val leadRig = if (isNarratorSpeaker(speaker)) {
-            mentioned.firstOrNull() ?: MotionXCatalog.findCharacterByNameOrId("$leadCharacterId $dialogue")
+            mentioned.firstOrNull() ?: MotionXCatalog.findCharacterByNameOrId(leadCharacterId)
         } else {
             MotionXCatalog.findCharacterByNameOrId(speaker)
         }
@@ -1140,10 +1217,14 @@ object StoryAndJsonEngine {
         val partnerX = positioned.firstOrNull { it.first.id != leadRig.id }?.second
 
         val danceStyle = detectDanceStyle(dialogue)
+        val sharedLocomotion = action == CharacterAction.RUN || action == CharacterAction.WALK
+        val travelFacingLeft = false
         val actors = positioned.map { (rig, x) ->
             val isLead = rig.id == leadRig.id
             val act = when {
-                action == CharacterAction.DANCE || action == CharacterAction.FIGHT || action == CharacterAction.CLAP || action == CharacterAction.RUN -> action
+                action == CharacterAction.DANCE || action == CharacterAction.FIGHT ||
+                    action == CharacterAction.CLAP || action == CharacterAction.RUN ||
+                    action == CharacterAction.WALK -> action
                 isLead && !isNarratorSpeaker(speaker) -> {
                     if (action in setOf(CharacterAction.IDLE, CharacterAction.THINK)) CharacterAction.TALK else action
                 }
@@ -1151,6 +1232,7 @@ object StoryAndJsonEngine {
                 else -> CharacterAction.IDLE
             }
             val facingLeft = when {
+                sharedLocomotion -> travelFacingLeft
                 isLead && partnerX != null -> x > partnerX
                 !isLead -> x > leadX
                 else -> x > 0.55f
@@ -1182,7 +1264,7 @@ object StoryAndJsonEngine {
             actors = actors,
             animals = detectAnimalsExtreme(dialogue),
             vehicles = detectVehiclesExtreme(dialogue),
-            timeOfDay = detectTimeOfDayExtreme("$explicitPlace $dialogue", bgId),
+            timeOfDay = detectTimeOfDayExtreme("$explicitPlace $dialogue", bgId, fallback = prevTimeOfDay ?: TimeOfDay.DAY),
             motionGraphic = autoDetectMotionGraphic(dialogue, speaker),
             timeLabel = extractTimeLabel(dialogue),
             locationLabel = extractLocationLabel(explicitPlace.ifBlank { dialogue }, bgId),
@@ -1277,11 +1359,11 @@ object StoryAndJsonEngine {
                 "[courtyard] বর্ণনা: দিনশেষে দুই বন্ধুর প্রাণখোলা হাসিতে পুরো উঠান ভরে উঠল।"
             )
             StoryGenre.HORROR -> listOf(
-                "[night_road] বর্ণনা: গভীর রাতে $topic ঘিরে নেমে এল নিস্তব্ধ অন্ধকার।",
-                "[night_road] সুমন: এই রফি, শুনতে পাচ্ছ... বাঁশবাগানের পেছনে কার যেন পায়ের শব্দ!",
-                "[forest] রফি: ভয় পেও না, লণ্ঠনটা উঁচু করে ধরো তো।",
-                if (addTwist) "[forest] রফি: আরে দেখো! এটা কোনো ভূত নয়, বৃষ্টিতে ভেজা একটা ছোট্ট কুকুরছানা!"
-                else "[forest] বর্ণনা: বাতাসের শব্দ থেমে গেল, আর ধীরে ধীরে ভোরের আলো ফুটে উঠল।",
+                "[bamboo] বর্ণনা: গভীর রাতে $topic ঘিরে নেমে এল নিস্তব্ধ অন্ধকার।",
+                "[bamboo] সুমন: এই রফি, শুনতে পাচ্ছ... বাঁশবাগানের পেছনে কার যেন পায়ের শব্দ!",
+                "[bamboo] রফি: ভয় পেও না, লণ্ঠনটা উঁচু করে ধরো তো।",
+                if (addTwist) "[bamboo] রফি: আরে দেখো! এটা কোনো ভূত নয়, বৃষ্টিতে ভেজা একটা ছোট্ট কুকুরছানা!"
+                else "[bamboo] বর্ণনা: বাতাসের শব্দ থেমে গেল, আর ধীরে ধীরে ভোরের আলো ফুটে উঠল।",
                 "[courtyard] বর্ণনা: সাহস আর সত্যের আলো সব অন্ধকার ভয় দূর করে দেয়।"
             )
             StoryGenre.FINANCE -> listOf(
@@ -1475,176 +1557,13 @@ object StoryAndJsonEngine {
 
     fun computeDurationPlan(durationMinutes: Float, mode: VideoMode): DurationPlan {
         val totalSec = (durationMinutes.coerceIn(0.5f, 15f) * 60f).roundToInt()
-        val avgSec = if (mode.isSceneBased) 4.4f else 3.8f
+        val avgSec = if (mode == VideoMode.CARTOON_2D) 4.4f else 3.8f
         val idealScenes = (totalSec / avgSec).roundToInt().coerceIn(6, 210)
         val minScenes = (idealScenes - maxOf(1, (idealScenes * 0.08f).roundToInt())).coerceAtLeast(5)
         val maxScenes = (idealScenes + maxOf(1, (idealScenes * 0.08f).roundToInt())).coerceAtMost(215)
-        val words = ((totalSec / 60f) * if (mode.isSceneBased) 115f else 125f).roundToInt()
+        val words = ((totalSec / 60f) * if (mode == VideoMode.CARTOON_2D) 115f else 125f).roundToInt()
         val lbl = if (totalSec < 60) "${totalSec} sec" else if (totalSec % 60 == 0) "${totalSec / 60} min" else String.format("%.1f min", durationMinutes)
         return DurationPlan(totalSec, minScenes, maxScenes, avgSec, words, lbl)
-    }
-
-    fun build3DAiPrompt(
-        topic: String,
-        ratio: AspectRatio = AspectRatio.RATIO_9_16,
-        durationMinutes: Float = 1.0f,
-        languageMode: String = "Auto"
-    ): String {
-        val cleanTopic = topic.trim().ifBlank { "A heartwarming village moral story with realistic 3D characters" }
-        val useBangla = languageMode.equals("Bangla", true) ||
-            (languageMode.equals("Auto", true) && detectLanguage(cleanTopic) != DetectedLanguage.ENGLISH)
-        val plan = computeDurationPlan(durationMinutes, VideoMode.ANIMATION_3D)
-        val charList = MotionXCatalog.characters.joinToString(", ") { "${it.id}(${it.name})" }
-        return buildString {
-            appendLine("You are a 3D Animation Director creating a JSON-to-3D video project for MotionX Studio.")
-            appendLine()
-            appendLine("## OUTPUT RULES")
-            appendLine("- Return ONLY a single fenced Markdown JSON block (```json ... ```).")
-            appendLine("- Set \"mode\": \"3d\" at the root.")
-            appendLine("- Target duration: ${plan.label} (${plan.sceneCountMin}–${plan.sceneCountMax} scenes, ~${plan.approxWords} spoken words).")
-            appendLine("- Aspect ratio: \"${ratio.label}\".")
-            appendLine("- Language: ${if (useBangla) "Natural conversational Bangla dialogue" else "Natural English dialogue"}.")
-            appendLine()
-            appendLine("## SUPPORTED 3D ENVIRONMENTS (`bg`)")
-            appendLine("village, city, bedroom, living_room, office, mosque, graveyard, park_sunset")
-            appendLine()
-            appendLine("## SUPPORTED 3D ACTIONS (`action`)")
-            appendLine("idle, walk, run, talk, cry, point, wave, sit, jump, pray")
-            appendLine()
-            appendLine("## SUPPORTED EMOTIONS (`emotion`)")
-            appendLine("normal, happy, sad, angry, fear, surprise, worried, excited, emotional")
-            appendLine()
-            appendLine("## SUPPORTED CHARACTERS (`id`)")
-            appendLine(charList)
-            appendLine()
-            appendLine("## JSON SCHEMA")
-            appendLine("```json")
-            appendLine("{")
-            appendLine("  \"title\": \"Story Title\",")
-            appendLine("  \"mode\": \"3d\",")
-            appendLine("  \"aspect_ratio\": \"${ratio.label}\",")
-            appendLine("  \"scenes\": [")
-            appendLine("    {")
-            appendLine("      \"bg\": \"village\",")
-            appendLine("      \"shot\": \"wide\",")
-            appendLine("      \"move\": \"zoom_in\",")
-            appendLine("      \"duration\": 4.5,")
-            appendLine("      \"speaker\": \"Rafi\",")
-            appendLine("      \"emotion\": \"happy\",")
-            appendLine("      \"text\": \"Short subtitle dialogue\",")
-            appendLine("      \"actors\": [")
-            appendLine("        { \"id\": \"rafi\", \"x\": 0.36, \"y\": 0.88, \"action\": \"walk\", \"facingLeft\": false },")
-            appendLine("        { \"id\": \"mina\", \"x\": 0.66, \"y\": 0.86, \"action\": \"talk\", \"facingLeft\": true }")
-            appendLine("      ]")
-            appendLine("    }")
-            appendLine("  ]")
-            appendLine("}")
-            appendLine("```")
-            appendLine()
-            appendLine("## TOPIC")
-            appendLine(cleanTopic)
-        }
-    }
-
-    fun build3DDemoProject(templateIndex: Int = 0, ratio: AspectRatio = AspectRatio.RATIO_9_16): ProjectDocument {
-        val baseScenes = when (templateIndex % 3) {
-            1 -> listOf(
-                CartoonScene(
-                    bgId = "city", cameraShot = CameraShot.WIDE, cameraMove = CameraMove.PAN,
-                    durationSec = 4.5f, speaker = "Narrator", emotion = CharacterEmotion.NORMAL,
-                    text = "সকালের শহরে সুমন নতুন স্বপ্নের খোঁজে হাঁটছিল।",
-                    actors = listOf(ActorSpec("sumon", "Sumon", 0.34f, 0.90f, action = CharacterAction.WALK))
-                ),
-                CartoonScene(
-                    bgId = "office", cameraShot = CameraShot.MEDIUM, cameraMove = CameraMove.ZOOM_IN,
-                    durationSec = 4.5f, speaker = "Manager", emotion = CharacterEmotion.NORMAL,
-                    text = "আপনার সততা দেখে আমরা আপনাকে কাজটি দিতে চাই।",
-                    actors = listOf(
-                        ActorSpec("sumon", "Sumon", 0.34f, 0.88f, action = CharacterAction.IDLE),
-                        ActorSpec("baba", "Baba", 0.68f, 0.86f, action = CharacterAction.TALK, facingLeft = true)
-                    )
-                ),
-                CartoonScene(
-                    bgId = "park_sunset", cameraShot = CameraShot.WIDE, cameraMove = CameraMove.ZOOM_OUT,
-                    durationSec = 5.0f, speaker = "Sumon", emotion = CharacterEmotion.HAPPY,
-                    text = "আলহামদুলিল্লাহ! পরিশ্রম কখনো বৃথা যায় না।",
-                    actors = listOf(ActorSpec("sumon", "Sumon", 0.50f, 0.88f, action = CharacterAction.WAVE))
-                )
-            )
-            2 -> listOf(
-                CartoonScene(
-                    bgId = "mosque", cameraShot = CameraShot.WIDE, cameraMove = CameraMove.ZOOM_IN,
-                    durationSec = 4.5f, speaker = "Imam", emotion = CharacterEmotion.NORMAL,
-                    text = "মানুষ চলে যায়, কিন্তু তার ভালো কাজ বেঁচে থাকে।",
-                    actors = listOf(ActorSpec("dada", "Dada", 0.50f, 0.88f, action = CharacterAction.PRAY))
-                ),
-                CartoonScene(
-                    bgId = "graveyard", cameraShot = CameraShot.MEDIUM, cameraMove = CameraMove.STILL,
-                    durationSec = 4.5f, speaker = "Rafi", emotion = CharacterEmotion.SAD,
-                    timeOfDay = TimeOfDay.NIGHT,
-                    text = "দাদু, আমি আপনার কথাগুলো কখনো ভুলব না।",
-                    actors = listOf(ActorSpec("rafi", "Rafi", 0.45f, 0.88f, action = CharacterAction.CRY))
-                ),
-                CartoonScene(
-                    bgId = "bedroom", cameraShot = CameraShot.MEDIUM, cameraMove = CameraMove.ZOOM_IN,
-                    durationSec = 4.5f, speaker = "Ma", emotion = CharacterEmotion.EMOTIONAL,
-                    text = "চলো, সবার জন্য দোয়া করে ঘুমাই।",
-                    actors = listOf(
-                        ActorSpec("ma", "Ma", 0.36f, 0.86f, action = CharacterAction.TALK),
-                        ActorSpec("rafi", "Rafi", 0.66f, 0.88f, action = CharacterAction.IDLE, facingLeft = true)
-                    )
-                )
-            )
-            else -> listOf(
-                CartoonScene(
-                    bgId = "village", cameraShot = CameraShot.WIDE, cameraMove = CameraMove.ZOOM_IN,
-                    durationSec = 4.5f, speaker = "Narrator", emotion = CharacterEmotion.HAPPY,
-                    text = "সবুজ গ্রামের সকালে রাফি আর মিনা স্কুলে যাচ্ছিল।",
-                    actors = listOf(
-                        ActorSpec("rafi", "Rafi", 0.34f, 0.90f, action = CharacterAction.WALK),
-                        ActorSpec("mina", "Mina", 0.62f, 0.88f, action = CharacterAction.WALK)
-                    )
-                ),
-                CartoonScene(
-                    bgId = "village", cameraShot = CameraShot.MEDIUM, cameraMove = CameraMove.STILL,
-                    durationSec = 4.5f, speaker = "Dada", emotion = CharacterEmotion.NORMAL,
-                    text = "সৎ মানুষের পাশে সবাই থাকে, মনে রেখো।",
-                    actors = listOf(
-                        ActorSpec("dada", "Dada", 0.32f, 0.86f, action = CharacterAction.TALK),
-                        ActorSpec("rafi", "Rafi", 0.66f, 0.88f, action = CharacterAction.IDLE, facingLeft = true)
-                    )
-                ),
-                CartoonScene(
-                    bgId = "living_room", cameraShot = CameraShot.MEDIUM, cameraMove = CameraMove.ZOOM_IN,
-                    durationSec = 4.5f, speaker = "Ma", emotion = CharacterEmotion.HAPPY,
-                    text = "আজ তোমরা খুব ভালো কাজ করেছো!",
-                    actors = listOf(
-                        ActorSpec("ma", "Ma", 0.35f, 0.86f, action = CharacterAction.TALK),
-                        ActorSpec("mina", "Mina", 0.65f, 0.88f, action = CharacterAction.WAVE, facingLeft = true)
-                    )
-                ),
-                CartoonScene(
-                    bgId = "park_sunset", cameraShot = CameraShot.WIDE, cameraMove = CameraMove.ZOOM_OUT,
-                    durationSec = 4.8f, speaker = "Rafi", emotion = CharacterEmotion.EXCITED,
-                    text = "চল, সূর্যাস্তের আগে বাড়ি দৌড়ে যাই!",
-                    actors = listOf(
-                        ActorSpec("rafi", "Rafi", 0.38f, 0.90f, action = CharacterAction.RUN),
-                        ActorSpec("mina", "Mina", 0.62f, 0.88f, action = CharacterAction.RUN)
-                    )
-                )
-            )
-        }
-        val title = when (templateIndex % 3) {
-            1 -> "3D City Dream Story"
-            2 -> "3D Mosque & Memory"
-            else -> "3D Village Morning"
-        }
-        return ProjectDocument(
-            title = title,
-            mode = VideoMode.ANIMATION_3D,
-            aspectRatio = ratio,
-            cartoonScenes = baseScenes
-        )
     }
 
     fun buildCartoonAiPrompt(
@@ -1717,6 +1636,106 @@ object StoryAndJsonEngine {
                     {"id": "mina", "action": "idle", "emotion": "happy", "x": 0.68}
                   ],
                   "camera": {"shot": "ms", "movement": "zoomIn", "effect": "warm"}
+                }
+              ]
+            }
+            """.trimIndent())
+            appendLine("```")
+        }
+    }
+
+    /**
+     * Generates a ready-to-paste AI JSON prompt following the Bangla Rural Story Cartoon skill spec:
+     * flat cel palette, 16:9 composition, dialogue speech bubbles (no bottom captions), 12 scene templates,
+     * calm camera push-in, and cross-dissolve / dip-to-black transitions.
+     */
+    fun buildBanglaRuralPrompt(
+        topic: String,
+        durationMinutes: Float = 1.5f
+    ): String {
+        val cleanTopic = topic.trim().ifBlank { "একটি গ্রামের পুরোনো জমির দলিল ও ভাই-বোনের ভালোবাসা" }
+        val plan = computeDurationPlan(durationMinutes, VideoMode.CARTOON_2D)
+        val templates = SceneTemplateKind.entries.joinToString(", ") { it.id }
+        val transitions = SceneTransition.entries.joinToString(", ") { it.id }
+        return buildString {
+            appendLine("You are a Bangla Rural Story 2D Animation Director creating a MotionX Studio JSON video.")
+            appendLine()
+            appendLine("## STRICT OUTPUT FORMAT")
+            appendLine("- Output ONLY a single fenced ```json code block. Double quotes, no trailing commas, no comments.")
+            appendLine("- Keep `" + "artLook" + "`: \"bangla_folk\", `" + "aspect_ratio" + "`: \"16:9\", `" + "subtitleEnabled" + "`: false (speech bubbles, documents & year counters carry text).")
+            appendLine()
+            appendLine("## STORY BRIEF")
+            appendLine("- Topic: $cleanTopic")
+            appendLine("- Target Duration: ${plan.label} (${plan.totalSeconds}s total, ${plan.sceneCountMin}–${plan.sceneCountMax} scenes)")
+            appendLine("- Language: Natural emotional Bangla (Unicode) for title, chapter, speaker dialogue, document text, and end-card quote. Keep JSON keys/IDs in English.")
+            appendLine("- Pacing Arc: Cold Open Courtyard (Day) → Family Tension (Sunset Two-Shot) → Storm / Interior Lamp Conflict → Kinetic Year Jump (`year_counter`) → Stamp Deed Proof (`document_closeup`) → River Ghat Resolution → Starry Navy Outro (`end_card`).")
+            appendLine()
+            appendLine("## ALLOWED IDs")
+            appendLine("- Cast IDs: rafiq (Rafiq), sister_rupa (Rupa), elder_man (Abdul Chacha), child_boy (Babul), mother (Mom), father (Dad), rafi (Rafi), mina (Mina)")
+            appendLine("- Backgrounds: courtyard, river_ghat, home, interior_blue, tea_stall, wood_desk, stage")
+            appendLine("- Templates: $templates")
+            appendLine("- Transitions: $transitions")
+            appendLine("- Props: kalash, lantern, trunk, boat, mat, table, bag, bed, envelope, flood")
+            appendLine("- Emotions: normal, happy, sad, emotional, worried, angry, surprise, fear, excited")
+            appendLine("- Actions: idle, walk, run, talk, wave, point, cry, sit, carry, pray, think")
+            appendLine()
+            appendLine("## JSON EXAMPLE")
+            appendLine("```json")
+            appendLine("""
+            {
+              "title": "ভাঙা বাড়ির চিঠি",
+              "artLook": "bangla_folk",
+              "aspect_ratio": "16:9",
+              "subtitleEnabled": false,
+              "scenes": [
+                {
+                  "chapter": "পর্ব ১",
+                  "speaker": "Rafiq",
+                  "text": "চার বছর পর আজ আবার এই পুরোনো উঠানে পা রাখলাম।",
+                  "voiceText": "চার বছর পর... আজ আবার এই পুরোনো উঠানে পা রাখলাম।",
+                  "emotion": "emotional",
+                  "bg": "courtyard",
+                  "timeOfDay": "DAY",
+                  "template": "courtyard",
+                  "transition": "cross_dissolve",
+                  "duration": 4.6,
+                  "props": ["kalash", "trunk"],
+                  "actors": [
+                    {"id": "rafiq", "action": "walk", "emotion": "emotional", "x": 0.34},
+                    {"id": "child_boy", "action": "wave", "emotion": "happy", "x": 0.68}
+                  ]
+                },
+                {
+                  "chapter": "পর্ব ২",
+                  "speaker": "Narrator",
+                  "text": "বদলে গেছে চারটি বছর।",
+                  "bg": "river_ghat",
+                  "timeOfDay": "NIGHT",
+                  "template": "year_counter",
+                  "transition": "dip_to_black",
+                  "yearFrom": "2021",
+                  "yearTo": "2025",
+                  "duration": 3.8
+                },
+                {
+                  "chapter": "পর্ব ২",
+                  "speaker": "Narrator",
+                  "text": "বাবার দলিল",
+                  "bg": "wood_desk",
+                  "template": "document_closeup",
+                  "transition": "hard_cut",
+                  "documentTitle": "জমির দলিল",
+                  "documentBody": "এই ভিটেমাটি রফিক ও রূপার যৌথ নামে সংরক্ষিত থাকিবে।",
+                  "duration": 4.8
+                },
+                {
+                  "speaker": "Narrator",
+                  "text": "সম্পর্ক ভেঙে গেলেও ভালোবাসার স্মৃতি কখনো মরে না।",
+                  "template": "end_card",
+                  "transition": "dip_to_black",
+                  "endCardCta": "এই গল্পটি আপনার কেমন লাগলো?",
+                  "endCardQuote": "সম্পর্ক ভেঙে গেলেও ভালোবাসার স্মৃতি কখনো মরে না।",
+                  "duration": 5.0
                 }
               ]
             }
@@ -1819,7 +1838,7 @@ object StoryAndJsonEngine {
         root.put("createdAt", project.createdAt)
         root.put("updatedAt", project.updatedAt)
 
-        if (project.mode.isSceneBased) {
+        if (project.mode == VideoMode.CARTOON_2D) {
             val arr = JSONArray()
             project.cartoonScenes.forEach { sc ->
                 val o = JSONObject()
@@ -1848,6 +1867,16 @@ object StoryAndJsonEngine {
                 if (sc.sfxTags.isNotEmpty()) o.put("sfx", JSONArray(sc.sfxTags))
                 if (sc.speechStartSec >= 0f) o.put("speechStartSec", sc.speechStartSec.toDouble())
                 if (sc.speechEndSec >= 0f) o.put("speechEndSec", sc.speechEndSec.toDouble())
+                if (sc.template != SceneTemplateKind.AUTO) o.put("template", sc.template.id)
+                if (sc.transition != SceneTransition.AUTO) o.put("transition", sc.transition.id)
+                if (sc.yearFrom.isNotBlank()) o.put("yearFrom", sc.yearFrom)
+                if (sc.yearTo.isNotBlank()) o.put("yearTo", sc.yearTo)
+                if (sc.thoughtText.isNotBlank()) o.put("thoughtText", sc.thoughtText)
+                if (sc.documentTitle.isNotBlank()) o.put("documentTitle", sc.documentTitle)
+                if (sc.documentBody.isNotBlank()) o.put("documentBody", sc.documentBody)
+                if (sc.endCardQuote.isNotBlank()) o.put("endCardQuote", sc.endCardQuote)
+                if (sc.endCardCta.isNotBlank()) o.put("endCardCta", sc.endCardCta)
+                if (sc.splitRightBgId.isNotBlank()) o.put("splitRightBgId", sc.splitRightBgId)
 
                 val actorsArr = JSONArray()
                 sc.actors.forEach { a ->
@@ -1943,7 +1972,7 @@ object StoryAndJsonEngine {
 
     fun buildSrtSubtitles(project: ProjectDocument): String {
         val entries: List<Pair<Float, String>> = when (project.mode) {
-            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.cartoonScenes.map { it.durationSec to it.text }
+            VideoMode.CARTOON_2D -> project.cartoonScenes.map { it.durationSec to it.text }
             VideoMode.TEXT_MOTION -> project.textMotionScenes.map { it.durationSec to it.subtitle.ifBlank { it.title } }
         }
         val sb = StringBuilder()
@@ -2199,8 +2228,8 @@ object StoryAndJsonEngine {
             hasAnyWord(s, "give", "gave", "given", "giving", "gift", "offer") || hasBanglaCue(raw, "উপহার", "দাও", "দিলেন") -> CharacterAction.GIVE
             hasAnyWord(s, "crouch", "squat") || hasBanglaCue(raw, "লুকিয়ে", "উবু") -> CharacterAction.CROUCH
             hasAnyWord(s, "drink", "drank", "drunk", "sip", "water", "tea", "coffee") || hasBanglaCue(raw, "চা খা", "পানি খা", "পান কর") -> CharacterAction.DRINK
+            hasAnyWord(s, "run", "ran", "running", "rush", "chase", "flee", "escape", "hurry") || hasBanglaCue(raw, "দৌড়", "ছুটে", "পালাও", "পালাই", "পালিয়ে") -> CharacterAction.RUN
             hasAnyWord(s, "walk", "stroll") || hasBanglaCue(raw, "হাঁট", "হেঁটে", "চলে") -> CharacterAction.WALK
-            hasAnyWord(s, "run", "ran", "running", "rush", "chase") || hasBanglaCue(raw, "দৌড়", "ছুটে") -> CharacterAction.RUN
             hasAnyWord(s, "cry", "cried", "crying", "weep", "wept", "sob") || hasBanglaCue(raw, "কাঁদ", "কান্না", "অশ্রু") -> CharacterAction.CRY
             hasAnyWord(s, "laugh", "smile", "smiling", "smiled") || hasBanglaCue(raw, "হাস") -> CharacterAction.LAUGH
             hasAnyWord(s, "sit", "sat", "sitting", "chair", "bench") || hasBanglaCue(raw, "বস", "বসে", "বেঞ্চ") -> CharacterAction.SIT
@@ -2241,8 +2270,11 @@ object StoryAndJsonEngine {
         val s = raw.lowercase()
         val moneyMatch = Regex("(৳\\s?[\\d,]+|\\$\\s?[\\d,]+|\\d[\\d,]*\\s?(?:টাকা|taka|tk|rupees|dollars|%))", RegexOption.IGNORE_CASE).find(raw)
         val badge = moneyMatch?.value?.trim().orEmpty()
+        // Only auto-attach unmistakably specific visual props (explicit phone/WhatsApp message or savings jar).
+        // Generic info cards (KEY RULES, COMPARISON, GROWTH, LEDGER, CALENDAR, AMOUNT) are no longer auto-injected
+        // onto ordinary story dialogue; they still render whenever explicitly provided in JSON.
         return when {
-            hasAnyWord(s, "whatsapp", "message", "chat", "sms") || "হোয়াটসঅ্যাপ" in raw || "মেসেজ" in raw ->
+            hasAnyWord(s, "whatsapp", "sms") || "হোয়াটসঅ্যাপ" in raw || "মেসেজ" in raw ->
                 MotionGraphicCard(
                     panelTitle = speaker.take(12).ifBlank { "MESSAGE" },
                     kind = MotionPanelKind.AUTO,
@@ -2250,22 +2282,8 @@ object StoryAndJsonEngine {
                     phoneBigNumber = badge,
                     phoneLines = listOf(raw.take(22))
                 )
-            hasAnyWord(s, "jar", "saving", "savings") || "বয়াম" in raw || "জমা" in raw || "সঞ্চয়" in raw ->
+            hasAnyWord(s, "savings jar", "jar") || "\u09AC\u09DF\u09BE\u09AE" in raw || "বয়াম" in raw || "সঞ্চয়ের বয়াম" in raw || "সঞ্চয়ের বয়াম" in raw ->
                 MotionGraphicCard(panelTitle = "SAVINGS JAR", moneyBadge = badge.ifBlank { "৳ Saving" }, kind = MotionPanelKind.JAR)
-            hasAnyWord(s, "envelope", "budget") || "খাম" in raw || "বাজেট" in raw ->
-                MotionGraphicCard(panelTitle = "3 ENVELOPES", moneyBadge = badge, kind = MotionPanelKind.ENVELOPE)
-            hasAnyWord(s, "28 day", "28-day", "calendar") || "ক্যালেন্ডার" in raw || "দিন ধরে" in raw ->
-                MotionGraphicCard(panelTitle = "28-DAY TRACKER", moneyBadge = badge, kind = MotionPanelKind.CALENDAR)
-            hasAnyWord(s, "chart", "double", "growth") || "দ্বিগুণ" in raw || "গ্রোথ" in raw ->
-                MotionGraphicCard(panelTitle = "GROWTH", moneyBadge = badge, kind = MotionPanelKind.CHART)
-            hasAnyWord(s, "ledger", "account", "write down", "notebook") || "খাতা" in raw || "হিসাব" in raw ->
-                MotionGraphicCard(panelTitle = "LEDGER NOTEBOOK", moneyBadge = badge, rows = listOf(Triple("Income", badge.ifBlank { "+৳" }, "")), kind = MotionPanelKind.NOTEBOOK)
-            hasAnyWord(s, "rule", "rules", "step", "steps") || "নিয়ম" in raw || "ধাপ" in raw ->
-                MotionGraphicCard(panelTitle = "KEY RULES", checklist = listOf("Clear plan", "Daily action"), kind = MotionPanelKind.RULES)
-            hasAnyWord(s, "before", "after", "versus", "vs") || "আগে" in raw && "পরে" in raw || "তুলনা" in raw ->
-                MotionGraphicCard(panelTitle = "COMPARISON", rows = listOf(Triple("Old Way", "New Way", "")), kind = MotionPanelKind.COMPARISON)
-            badge.isNotBlank() ->
-                MotionGraphicCard(panelTitle = "AMOUNT", moneyBadge = badge, headline = badge, kind = MotionPanelKind.MONEY)
             else -> null
         }
     }
@@ -2299,11 +2317,12 @@ object StoryAndJsonEngine {
         return "" to 0xFFB03A2EL
     }
 
-    fun detectTimeOfDayExtreme(text: String, bgId: String): TimeOfDay {
+    fun detectTimeOfDayOrNull(text: String, bgId: String): TimeOfDay? {
         val raw = MotionXCatalog.normalizeMatchText(text)
         val s = raw.lowercase()
         return when {
-            "night" in bgId || "bedroom" in bgId || hasAnyWord(s, "night", "midnight", "moonlight") ||
+            "night" in bgId || "bedroom" in bgId ||
+                hasAnyWord(s, "night", "midnight", "moonlight", "darkness") ||
                 "রাত" in raw || "রাত্রি" in raw || "মধ্যরাত" in raw || "চাঁদ" in raw || "অন্ধকার" in raw -> TimeOfDay.NIGHT
             bgId == "storm" || hasAnyWord(s, "rain", "rainy", "storm", "stormy") ||
                 "বৃষ্টি" in raw || "বর্ষা" in raw || "ঝড়" in raw || "মেঘ" in raw -> TimeOfDay.RAIN
@@ -2311,9 +2330,14 @@ object StoryAndJsonEngine {
                 "সন্ধ্যা" in raw || "বিকেল" in raw || "গোধূলি" in raw -> TimeOfDay.SUNSET
             hasAnyWord(s, "dawn", "sunrise", "morning") ||
                 "ভোর" in raw || "সকাল" in raw || "সূর্যোদয়" in raw -> TimeOfDay.DAWN
-            else -> TimeOfDay.DAY
+            hasAnyWord(s, "noon", "midday", "afternoon", "daytime", "sunny") ||
+                "দুপুর" in raw || "দিনের বেলা" in raw -> TimeOfDay.DAY
+            else -> null
         }
     }
+
+    fun detectTimeOfDayExtreme(text: String, bgId: String, fallback: TimeOfDay = TimeOfDay.DAY): TimeOfDay =
+        detectTimeOfDayOrNull(text, bgId) ?: fallback
 
     fun detectAnimalsExtreme(text: String): List<String> {
         val raw = MotionXCatalog.normalizeMatchText(text)

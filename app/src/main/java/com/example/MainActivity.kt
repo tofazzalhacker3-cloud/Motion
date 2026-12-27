@@ -17,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.AppThemeMode
@@ -74,6 +75,7 @@ fun MotionXAppRoot(vm: MotionXViewModel, effectiveDark: Boolean) {
     val savedProjects by vm.savedProjects.collectAsState()
     val toastMsg by vm.toastMessage.collectAsState()
     val isCartesiaBusy by vm.isCartesiaBusy.collectAsState()
+    val showCartesiaKeyDialog by vm.showCartesiaKeyDialog.collectAsState()
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -153,7 +155,6 @@ fun MotionXAppRoot(vm: MotionXViewModel, effectiveDark: Boolean) {
                             )
                             StudioRoute.STORY_QUICK -> QuickStoryScreen(vm)
                             StudioRoute.CREATE_2D -> Create2DStoryScreen(vm)
-                            StudioRoute.CREATE_3D -> Studio3DScreen(vm)
                             StudioRoute.TEXT_MOTION -> TextMotionStudioScreen(vm)
                             StudioRoute.AUDIO_TO_VIDEO -> AudioToVideoScreen(vm)
                             StudioRoute.JSON_VIDEO -> JsonToVideoScreen(vm)
@@ -196,5 +197,66 @@ fun MotionXAppRoot(vm: MotionXViewModel, effectiveDark: Boolean) {
             visible = showSplash,
             onDismiss = { showSplash = false }
         )
+
+        if (showCartesiaKeyDialog) {
+            CartesiaKeyPromptDialog(
+                onDismiss = vm::dismissCartesiaKeyDialog,
+                onSaveAndGenerate = vm::saveCartesiaKeyAndGenerate,
+                onOpenUrl = vm::openExternalUrl
+            )
+        }
     }
+}
+
+@Composable
+private fun CartesiaKeyPromptDialog(
+    onDismiss: () -> Unit,
+    onSaveAndGenerate: (String) -> Unit,
+    onOpenUrl: (String) -> Unit
+) {
+    var apiKey by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Cartesia API Key Required") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Enter your own Cartesia API key to generate realistic Boy, Girl, Young, Old, and Ghost AI voices. Once saved, you will not be asked again.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text("Cartesia API Key") },
+                    placeholder = { Text("sk_car_...") },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth().testTag("dialog_cartesia_key_input")
+                )
+                TextButton(
+                    onClick = { onOpenUrl("https://play.cartesia.ai") },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Get API Key at play.cartesia.ai")
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSaveAndGenerate(apiKey) },
+                enabled = apiKey.isNotBlank(),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("dialog_cartesia_save_btn")
+            ) {
+                Text("Save & Generate")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }

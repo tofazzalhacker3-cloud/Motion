@@ -33,10 +33,7 @@ enum class AspectRatio(
 
 enum class VideoMode(val title: String) {
     CARTOON_2D("2D Cartoon Story"),
-    ANIMATION_3D("3D Animation Studio"),
-    TEXT_MOTION("Kinetic Text Motion");
-
-    val isSceneBased: Boolean get() = this == CARTOON_2D || this == ANIMATION_3D
+    TEXT_MOTION("Kinetic Text Motion")
 }
 
 enum class CartesiaVoiceCategory(val id: String, val label: String, val hint: String) {
@@ -270,11 +267,72 @@ enum class SubtitleStyle(val id: String, val label: String) {
 }
 
 enum class ArtLook(val id: String, val label: String) {
+    BANGLA_FOLK("bangla_folk", "Bangla Rural Story"),
     DEPTH("depth", "Depth & Shadow"),
     FLAT("flat", "Crisp Flat 2D"),
     SEMI_3D("semi3d", "Soft 3D Rim"),
     STORYBOOK("book", "Storybook Warm"),
     SKETCH("sketch", "Pencil Ink")
+}
+
+/**
+ * 12 core narrative scene templates from the Bangla Rural Emotional Story Cartoon skill.
+ */
+enum class SceneTemplateKind(val id: String, val label: String) {
+    AUTO("auto", "Auto"),
+    COURTYARD("courtyard", "Courtyard Ensemble"),
+    TWO_SHOT("two_shot", "Two-Shot Dialogue"),
+    SPLIT_SCREEN("split_screen", "50/50 Split Screen"),
+    INTERIOR_LAMP("interior_lamp", "Interior & Lantern"),
+    STORM_RAIN("storm_rain", "Storm & Rain"),
+    RIVER_GHAT("river_ghat", "River Ghat & Boat"),
+    DOCUMENT_CLOSEUP("document_closeup", "Document Close-Up"),
+    YEAR_COUNTER("year_counter", "Year Time-Jump"),
+    THOUGHT_CLOUD("thought_cloud", "Thought Flashback"),
+    OVERHEAD_PROP("overhead_prop", "Overhead Plate/Prop"),
+    SILHOUETTE_MYSTERY("silhouette_mystery", "Mystery Silhouette"),
+    END_CARD("end_card", "Starry End-Card");
+
+    companion object {
+        fun fromString(raw: String?): SceneTemplateKind {
+            val s = raw?.trim()?.lowercase() ?: return AUTO
+            if (s.isBlank()) return AUTO
+            return entries.firstOrNull { it.id == s } ?: when {
+                "split" in s -> SPLIT_SCREEN
+                "doc" in s || "stamp" in s || "letter" in s || "deed" in s -> DOCUMENT_CLOSEUP
+                "year" in s || "jump" in s || "counter" in s -> YEAR_COUNTER
+                "thought" in s || "flash" in s || "memory" in s -> THOUGHT_CLOUD
+                "overhead" in s || "plate" in s || "fish" in s -> OVERHEAD_PROP
+                "silh" in s || "mystery" in s -> SILHOUETTE_MYSTERY
+                "end" in s || "outro" in s || "cta" in s -> END_CARD
+                "ghat" in s || "boat" in s -> RIVER_GHAT
+                "storm" in s || "rain" in s || "flood" in s -> STORM_RAIN
+                "lamp" in s || "lantern" in s || "interior" in s -> INTERIOR_LAMP
+                "two" in s || "dialog" in s -> TWO_SHOT
+                "court" in s || "ensemble" in s -> COURTYARD
+                else -> AUTO
+            }
+        }
+    }
+}
+
+enum class SceneTransition(val id: String, val label: String) {
+    AUTO("auto", "Auto"),
+    CROSS_DISSOLVE("cross_dissolve", "Cross-Dissolve"),
+    HARD_CUT("hard_cut", "Hard Cut"),
+    DIP_TO_BLACK("dip_to_black", "Dip to Black");
+
+    companion object {
+        fun fromString(raw: String?): SceneTransition {
+            val s = raw?.trim()?.lowercase() ?: return AUTO
+            return entries.firstOrNull { it.id == s } ?: when {
+                "dissolve" in s || "fade" in s -> CROSS_DISSOLVE
+                "cut" in s || "hard" in s -> HARD_CUT
+                "black" in s || "dip" in s -> DIP_TO_BLACK
+                else -> AUTO
+            }
+        }
+    }
 }
 
 enum class TimeOfDay(val id: String, val label: String) {
@@ -433,7 +491,17 @@ data class CartoonScene(
     val danceStyle: DanceStyle? = null,
     val sfxTags: List<String> = emptyList(),
     val speechStartSec: Float = -1f,
-    val speechEndSec: Float = -1f
+    val speechEndSec: Float = -1f,
+    val template: SceneTemplateKind = SceneTemplateKind.AUTO,
+    val transition: SceneTransition = SceneTransition.AUTO,
+    val yearFrom: String = "",
+    val yearTo: String = "",
+    val thoughtText: String = "",
+    val documentTitle: String = "",
+    val documentBody: String = "",
+    val endCardQuote: String = "",
+    val endCardCta: String = "",
+    val splitRightBgId: String = ""
 ) {
     val spokenLine: String
         get() = voiceText.ifBlank { text }.trim()
@@ -679,10 +747,10 @@ data class ProjectDocument(
 ) {
     val totalDurationSec: Float
         get() = when (mode) {
-            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> cartoonScenes.sumOf { it.durationSec.toDouble() }.toFloat().coerceAtLeast(1f)
+            VideoMode.CARTOON_2D -> cartoonScenes.sumOf { it.durationSec.toDouble() }.toFloat().coerceAtLeast(1f)
             VideoMode.TEXT_MOTION -> textMotionScenes.sumOf { it.durationSec.toDouble() }.toFloat().coerceAtLeast(1f)
         }
 
     val sceneCount: Int
-        get() = if (mode.isSceneBased) cartoonScenes.size else textMotionScenes.size
+        get() = if (mode == VideoMode.CARTOON_2D) cartoonScenes.size else textMotionScenes.size
 }

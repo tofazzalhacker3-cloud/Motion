@@ -176,7 +176,7 @@ class AudioStudioEngine(private val context: Context) {
 
         val charMap = (customCharacters + MotionXCatalog.characters).associateBy { it.id }
         val items: List<LineJob> = when (project.mode) {
-            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> project.cartoonScenes.map { sc ->
+            VideoMode.CARTOON_2D -> project.cartoonScenes.map { sc ->
                 val emo = if (sc.emotion == CharacterEmotion.NORMAL) {
                     StoryAndJsonEngine.detectEmotionExtreme(sc.spokenLine, sc.speaker)
                 } else sc.emotion
@@ -1260,7 +1260,7 @@ class AudioStudioEngine(private val context: Context) {
     ): ProjectDocument {
         val totalDur = analysis.durationSec.coerceAtLeast(0.5f)
         return when (project.mode) {
-            VideoMode.CARTOON_2D, VideoMode.ANIMATION_3D -> {
+            VideoMode.CARTOON_2D -> {
                 val scenes = project.cartoonScenes
                 if (scenes.isEmpty()) {
                     return project.copy(audioPath = wavPath, audioName = wavName, audioOffsetSec = 0f)
@@ -1444,6 +1444,7 @@ class AudioStudioEngine(private val context: Context) {
         val scenes = mutableListOf<CartoonScene>()
         var prevEmo: CharacterEmotion? = null
         var prevBg = defaultBgId
+        var prevTimeOfDay: TimeOfDay? = StoryAndJsonEngine.detectTimeOfDayOrNull("$title $transcript", defaultBgId)
         var prevSpeaker = ""
         val stageSlots = mutableMapOf<String, Float>()
 
@@ -1473,7 +1474,12 @@ class AudioStudioEngine(private val context: Context) {
 
             val activeRig = MotionXCatalog.findCharacterByNameOrId(speakerName)
             val mentioned = if (spokenText.isNotBlank()) {
-                MotionXCatalog.findAllCharactersInText(spokenText, excludeIds = setOf(activeRig.id), limit = 2)
+                MotionXCatalog.findAllCharactersInText(
+                    spokenText,
+                    excludeIds = setOf(activeRig.id),
+                    limit = 2,
+                    allowRoleWords = false
+                )
             } else emptyList()
             val nextSpeaker = ((idx + 1) until lineSpeakers.size)
                 .asSequence()
@@ -1499,15 +1505,17 @@ class AudioStudioEngine(private val context: Context) {
                 }
             } else CharacterAction.TALK
 
+            val sharedLocomotion = action == CharacterAction.RUN || action == CharacterAction.WALK
             val actors = positioned.map { (rig, x) ->
                 val isLead = rig.id == activeRig.id
                 ActorSpec(
                     id = rig.id,
                     name = if (isLead) speakerName else rig.name,
                     x = x,
-                    action = if (isLead) action else CharacterAction.IDLE,
+                    action = if (sharedLocomotion) action else if (isLead) action else CharacterAction.IDLE,
                     emotion = if (isLead) emo else CharacterEmotion.NORMAL,
                     facingLeft = when {
+                        sharedLocomotion -> false
                         isLead && partnerX != null -> x > partnerX
                         !isLead -> x > leadX
                         else -> x > 0.55f
@@ -1515,6 +1523,11 @@ class AudioStudioEngine(private val context: Context) {
                 )
             }.sortedBy { it.x }
             prevSpeaker = speakerName
+
+            val sceneTod = StoryAndJsonEngine.detectTimeOfDayExtreme(
+                spokenText, sceneBg, fallback = prevTimeOfDay ?: TimeOfDay.DAY
+            )
+            prevTimeOfDay = sceneTod
 
             val (spStart, spEnd) = computeActiveSpeechSpan(segStart, segEnd, analysis)
             val (shot, move) = StoryAndJsonEngine.detectCameraExtreme(spokenText, emo, actors.size, isNewPlace)
@@ -1531,7 +1544,7 @@ class AudioStudioEngine(private val context: Context) {
                     actors = actors,
                     animals = if (spokenText.isNotBlank()) StoryAndJsonEngine.detectAnimalsExtreme(spokenText) else emptyList(),
                     vehicles = if (spokenText.isNotBlank()) StoryAndJsonEngine.detectVehiclesExtreme(spokenText) else emptyList(),
-                    timeOfDay = StoryAndJsonEngine.detectTimeOfDayExtreme(spokenText, sceneBg),
+                    timeOfDay = sceneTod,
                     motionGraphic = if (spokenText.isNotBlank()) StoryAndJsonEngine.autoDetectMotionGraphic(spokenText, speakerName) else null,
                     timeLabel = if (spokenText.isNotBlank()) StoryAndJsonEngine.extractTimeLabel(spokenText) else "",
                     locationLabel = StoryAndJsonEngine.extractLocationLabel(spokenText, sceneBg),

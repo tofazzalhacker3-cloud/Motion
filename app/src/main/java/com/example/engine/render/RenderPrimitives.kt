@@ -1,5 +1,6 @@
 package com.example.engine.render
 
+import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -11,6 +12,8 @@ import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import androidx.core.content.res.ResourcesCompat
+import com.example.R
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -21,6 +24,38 @@ import kotlin.math.sin
 internal object RenderPrimitives {
 
     val outlineColor: Int = Color.rgb(38, 50, 56) // #263238
+
+    @Volatile private var displayTypeface: Typeface? = null
+    @Volatile private var bodyTypeface: Typeface? = null
+    @Volatile private var documentTypeface: Typeface? = null
+    @Volatile private var fontsInitialized: Boolean = false
+
+    /**
+     * Loads bundled Bengali storytelling fonts (`Hind Siliguri`, `Noto Sans Bengali`, `Noto Serif Bengali`).
+     * Safe to call repeatedly; gracefully falls back to system typefaces in JVM tests.
+     */
+    fun initFonts(context: Context) {
+        if (fontsInitialized) return
+        fontsInitialized = true
+        runCatching { displayTypeface = ResourcesCompat.getFont(context, R.font.hind_siliguri) }
+        runCatching { bodyTypeface = ResourcesCompat.getFont(context, R.font.noto_sans_bengali) }
+        runCatching { documentTypeface = ResourcesCompat.getFont(context, R.font.noto_serif_bengali) }
+    }
+
+    fun getBanglaDisplayTypeface(bold: Boolean = true): Typeface {
+        val base = displayTypeface ?: bodyTypeface ?: Typeface.SANS_SERIF
+        return Typeface.create(base, if (bold) Typeface.BOLD else Typeface.NORMAL)
+    }
+
+    fun getBanglaBodyTypeface(bold: Boolean = false): Typeface {
+        val base = bodyTypeface ?: displayTypeface ?: Typeface.SANS_SERIF
+        return Typeface.create(base, if (bold) Typeface.BOLD else Typeface.NORMAL)
+    }
+
+    fun getBanglaDocumentTypeface(bold: Boolean = false): Typeface {
+        val base = documentTypeface ?: Typeface.SERIF
+        return Typeface.create(base, if (bold) Typeface.BOLD else Typeface.NORMAL)
+    }
 
     val fillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -91,6 +126,26 @@ internal object RenderPrimitives {
         } else {
             LinearGradient(left, top, left, bottom, topColor, bottomColor, Shader.TileMode.CLAMP)
         }
+        canvas.drawRect(left, top, right, bottom, fillPaint)
+        fillPaint.shader = null
+    }
+
+    fun drawGradient3Rect(
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        topColor: Int,
+        midColor: Int,
+        bottomColor: Int
+    ) {
+        fillPaint.shader = LinearGradient(
+            left, top, left, bottom,
+            intArrayOf(topColor, midColor, bottomColor),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
         canvas.drawRect(left, top, right, bottom, fillPaint)
         fillPaint.shader = null
     }
@@ -212,10 +267,11 @@ internal object RenderPrimitives {
         align: Paint.Align = Paint.Align.CENTER,
         bold: Boolean = true,
         shadowColor: Int = Color.TRANSPARENT,
-        shadowRadius: Float = 0f
+        shadowRadius: Float = 0f,
+        customTypeface: Typeface? = null
     ) {
         if (text.isBlank()) return
-        textPaint.typeface = Typeface.create(Typeface.SANS_SERIF, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        textPaint.typeface = customTypeface ?: Typeface.create(Typeface.SANS_SERIF, if (bold) Typeface.BOLD else Typeface.NORMAL)
         textPaint.textSize = size
         textPaint.color = color
         textPaint.textAlign = align
@@ -237,10 +293,11 @@ internal object RenderPrimitives {
         fontSize: Float,
         color: Int,
         bold: Boolean = true,
-        lineMult: Float = 1.12f
+        lineMult: Float = 1.12f,
+        customTypeface: Typeface? = null
     ) {
         if (text.isBlank()) return
-        textPaint.typeface = Typeface.create(Typeface.SANS_SERIF, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        textPaint.typeface = customTypeface ?: Typeface.create(Typeface.SANS_SERIF, if (bold) Typeface.BOLD else Typeface.NORMAL)
         textPaint.color = color
         textPaint.textSize = fontSize
         textPaint.textAlign = Paint.Align.LEFT
