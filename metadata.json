@@ -1,6 +1,6 @@
 {
-  "name": "MotionX Studio",
-  "description": "Native 2D cartoon animation, kinetic text motion, emotion-paced voiceover script, audio-to-video, and JSON-to-MP4 video creator by Tofazzal Hossain.",
+  "name": "2D Studio",
+  "description": "2D animated story studio with audio-first Cartesia AI voice sync, JSON-to-MP4 pipeline, and real-time Canvas stage by Tofazzal Hossain.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

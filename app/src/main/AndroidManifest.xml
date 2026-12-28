@@ -22,13 +22,13 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.MyApplication">
+        android:theme="@style/Theme.TwoDStudio">
         <activity
-            android:name=".MainActivity"
+            android:name="com.studio.app.MainActivity"
             android:exported="true"
             android:label="@string/app_name"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.MyApplication">
+            android:theme="@style/Theme.TwoDStudio.Splash">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 

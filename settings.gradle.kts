@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "MotionX Studio"
+rootProject.name = "2D Studio"
 
 include(":app")

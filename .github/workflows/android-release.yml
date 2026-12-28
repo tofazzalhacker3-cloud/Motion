@@ -183,10 +183,10 @@ jobs:
             echo "Release APK not found!"
             exit 1
           fi
-          APK_OUT="release-artifacts/MotionX-Studio-${{ steps.meta.outputs.tag_name }}.apk"
+          APK_OUT="release-artifacts/2D-Studio-${{ steps.meta.outputs.tag_name }}.apk"
           cp "${APK_SRC}" "${APK_OUT}"
           if [ -n "${AAB_SRC}" ]; then
-            AAB_OUT="release-artifacts/MotionX-Studio-${{ steps.meta.outputs.tag_name }}.aab"
+            AAB_OUT="release-artifacts/2D-Studio-${{ steps.meta.outputs.tag_name }}.aab"
             cp "${AAB_SRC}" "${AAB_OUT}"
           fi
           APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
@@ -197,7 +197,7 @@ jobs:
       - name: Upload Workflow Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: MotionX-Studio-${{ steps.meta.outputs.tag_name }}
+          name: 2D-Studio-${{ steps.meta.outputs.tag_name }}
           path: release-artifacts/*
           retention-days: 30
 
@@ -205,11 +205,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag_name }}
-          name: MotionX Studio ${{ steps.meta.outputs.tag_name }}
+          name: 2D Studio ${{ steps.meta.outputs.tag_name }}
           generate_release_notes: true
           make_latest: true
           body: |
-            ### MotionX Studio ${{ steps.meta.outputs.tag_name }}
+            ### 2D Studio ${{ steps.meta.outputs.tag_name }}
             - **Version Code:** `${{ steps.meta.outputs.version_code }}`
             - **Version Name:** `${{ steps.meta.outputs.version_name }}`
             - **Signing:** `${{ env.SIGNING_MODE }}`

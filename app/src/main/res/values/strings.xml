@@ -1,3 +1,8 @@
 <resources>
-    <string name="app_name">MotionX Studio</string>
+    <string name="app_name">2D Studio</string>
+    <string name="developer_name">Tofazzal Hossain</string>
+    <string name="action_new_video">New video</string>
+    <string name="action_export_mp4">Export MP4</string>
+    <string name="stage_badge_2d">2D STAGE</string>
+    <string name="splash_loading_label">Preparing studio</string>
 </resources>
