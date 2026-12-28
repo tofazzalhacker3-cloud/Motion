@@ -28,6 +28,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 enum class ExportQuality(val label: String, val fps: Int, val bitrate: Int, val scale: Float) {
     COMPACT("Compact (Fast Share)", 24, 1_400_000, 0.72f),
@@ -71,17 +72,34 @@ object Mp4VideoExporter {
         val width = ((rawW / 2) * 2).coerceAtLeast(16)
         val height = ((rawH / 2) * 2).coerceAtLeast(16)
 
-        val totalDur = project.totalDurationSec.coerceAtLeast(1.0f)
+        val sampleRate = AudioStudioEngine.SAMPLE_RATE
         val fps = quality.fps
-        val totalFrames = (totalDur * fps).roundToInt().coerceAtLeast(fps)
+
+        val targetSamplesLong = TimelineSyncEngine.totalProjectSamples(project, sampleRate)
+        val totalDur = (targetSamplesLong.toDouble() / sampleRate.toDouble()).toFloat().coerceAtLeast(1.0f)
+        val totalFrames = ((targetSamplesLong.toDouble() * fps) / sampleRate.toDouble())
+            .roundToLong().toInt().coerceAtLeast(fps)
+
+        // Log expected audio start vs quantized video frame start for every scene
+        project.timeline?.takeIf { it.isAudioMaster }?.let { tl ->
+            TimelineSyncEngine.logSceneSyncReport("MP4Export", tl, fps)
+        } ?: run {
+            val (fallbackTl, _) = TimelineSyncEngine.buildMasterTimelineFromSceneAudio(
+                scenes = project.cartoonScenes,
+                scenePcmList = emptyList(),
+                sampleRate = sampleRate,
+                tailSamples = TimelineSyncEngine.TAIL_SAMPLES
+            )
+            TimelineSyncEngine.logSceneSyncReport("MP4ExportNoAudioMaster", fallbackTl, fps)
+        }
 
         val voicePcm: ShortArray? = if (wavAudioFile != null && wavAudioFile.exists() && wavAudioFile.length() > 44) {
-            AudioStudioEngine(context).readWavAs44100Mono(wavAudioFile)
+            AudioStudioEngine(context).readWavAsCanonicalMono(wavAudioFile, sampleRate)
         } else null
         val hasVoice = voicePcm != null && voicePcm.isNotEmpty()
         val hasSfx = SoundEffectsEngine.hasActiveSfx(project)
         val hasAudio = hasVoice || hasSfx
-        val targetSamples = (totalDur * AudioStudioEngine.SAMPLE_RATE).roundToInt().coerceAtLeast(1024)
+        val targetSamples = targetSamplesLong.coerceIn(1024L, Int.MAX_VALUE.toLong()).toInt()
         val sfxPcm: ShortArray? = if (hasSfx) {
             onProgress(0.03f, "Synthesizing scene sound effects...")
             SoundEffectsEngine.renderProjectSfxPcm(project, voicePcm)
@@ -160,8 +178,8 @@ object Mp4VideoExporter {
                     }
                     outIdx >= 0 -> {
                         emptyEosRetries = 0
-                        val encoded = videoCodec.getOutputBuffer(outIdx)!!
-                        if ((videoBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && videoBufferInfo.size > 0) {
+                        val encoded = videoCodec.getOutputBuffer(outIdx)
+                        if (encoded != null && (videoBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && videoBufferInfo.size > 0) {
                             encoded.position(videoBufferInfo.offset)
                             encoded.limit(videoBufferInfo.offset + videoBufferInfo.size)
                             val exactPtsUs = (encodedVideoFrames * 1_000_000L) / fps
@@ -231,38 +249,46 @@ object Mp4VideoExporter {
 
             if (audioCodec != null && pcmSamples != null) {
                 onProgress(0.84f, if (hasSfx && hasVoice) "Encoding voiceover + SFX..." else if (hasSfx) "Encoding scene SFX..." else "Encoding voiceover audio...")
-                var offset = 0
+                var offset = 0L
+                val totalPcmLen = pcmSamples.size.toLong()
                 val chunkSamples = 1024
                 val pcmChunkBuf = ByteBuffer.allocate(chunkSamples * 2).order(ByteOrder.LITTLE_ENDIAN)
                 val pcmChunkArr = pcmChunkBuf.array()
                 var sawInputEOS = false
                 var sawOutputEOS = false
                 var audioEosRetries = 0
+                var aacEncoderDelayUs = 0L
+                var lastAudioPtsUs = -1L
 
                 while (!sawOutputEOS) {
                     coroutineContext.ensureActive()
                     if (!sawInputEOS) {
                         val inIdx = audioCodec.dequeueInputBuffer(10_000)
                         if (inIdx >= 0) {
-                            val inBuf = audioCodec.getInputBuffer(inIdx)!!
-                            inBuf.clear()
-                            if (offset >= pcmSamples.size) {
-                                audioCodec.queueInputBuffer(
-                                    inIdx, 0, 0,
-                                    (offset * 1_000_000L) / AudioStudioEngine.SAMPLE_RATE,
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                                )
-                                sawInputEOS = true
+                            val inBuf = audioCodec.getInputBuffer(inIdx)
+                            if (inBuf == null) {
+                                audioCodec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
                             } else {
-                                val count = min(chunkSamples, pcmSamples.size - offset)
-                                pcmChunkBuf.clear()
-                                for (i in 0 until count) {
-                                    pcmChunkBuf.putShort(pcmSamples[offset + i])
+                                inBuf.clear()
+                                if (offset >= totalPcmLen) {
+                                    audioCodec.queueInputBuffer(
+                                        inIdx, 0, 0,
+                                        (offset * 1_000_000L) / sampleRate,
+                                        MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                    )
+                                    sawInputEOS = true
+                                } else {
+                                    val count = min(chunkSamples.toLong(), totalPcmLen - offset).toInt()
+                                    pcmChunkBuf.clear()
+                                    val baseIdx = offset.toInt()
+                                    for (i in 0 until count) {
+                                        pcmChunkBuf.putShort(pcmSamples[baseIdx + i])
+                                    }
+                                    inBuf.put(pcmChunkArr, 0, count * 2)
+                                    val ptsUs = (offset * 1_000_000L) / sampleRate
+                                    audioCodec.queueInputBuffer(inIdx, 0, count * 2, ptsUs, 0)
+                                    offset += count.toLong()
                                 }
-                                inBuf.put(pcmChunkArr, 0, count * 2)
-                                val ptsUs = (offset * 1_000_000L) / AudioStudioEngine.SAMPLE_RATE
-                                audioCodec.queueInputBuffer(inIdx, 0, count * 2, ptsUs, 0)
-                                offset += count
                             }
                         }
                     }
@@ -276,22 +302,51 @@ object Mp4VideoExporter {
                             }
                         }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            audioTrackIndex = muxer.addTrack(audioCodec.outputFormat)
+                            val outFmt = audioCodec.outputFormat
+                            val delaySamples = runCatching {
+                                when {
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && outFmt.containsKey(MediaFormat.KEY_ENCODER_DELAY) ->
+                                        outFmt.getInteger(MediaFormat.KEY_ENCODER_DELAY)
+                                    outFmt.containsKey("encoder-delay") ->
+                                        outFmt.getInteger("encoder-delay")
+                                    else -> 0
+                                }
+                            }.getOrDefault(0).coerceAtLeast(0)
+                            aacEncoderDelayUs = (delaySamples.toLong() * 1_000_000L) / sampleRate
+                            runCatching {
+                                android.util.Log.i(
+                                    "2DStudioSync",
+                                    "AAC encoder delay compensated: delaySamples=$delaySamples (${aacEncoderDelayUs}us) sr=$sampleRate"
+                                )
+                            }
+                            audioTrackIndex = muxer.addTrack(outFmt)
                             tryStartMuxer()
                         }
                         outIdx >= 0 -> {
                             audioEosRetries = 0
-                            val encoded = audioCodec.getOutputBuffer(outIdx)!!
-                            if ((audioBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && audioBufferInfo.size > 0) {
+                            val encoded = audioCodec.getOutputBuffer(outIdx)
+                            if (encoded != null && (audioBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && audioBufferInfo.size > 0) {
                                 encoded.position(audioBufferInfo.offset)
                                 encoded.limit(audioBufferInfo.offset + audioBufferInfo.size)
+
+                                // Shift presentation timestamp by AAC encoder priming delay so first audible sample aligns to frame 0
+                                val rawCompPtsUs = audioBufferInfo.presentationTimeUs - aacEncoderDelayUs
+                                val clampedPtsUs = if (rawCompPtsUs < 0L) 0L else rawCompPtsUs
+                                val monotonicPtsUs = if (lastAudioPtsUs >= 0L && clampedPtsUs <= lastAudioPtsUs) {
+                                    lastAudioPtsUs + 1L
+                                } else clampedPtsUs
+                                lastAudioPtsUs = monotonicPtsUs
+
+                                val compInfo = MediaCodec.BufferInfo().apply {
+                                    set(audioBufferInfo.offset, audioBufferInfo.size, monotonicPtsUs, audioBufferInfo.flags)
+                                }
                                 if (muxerStarted) {
-                                    muxer.writeSampleData(audioTrackIndex, encoded, audioBufferInfo)
+                                    muxer.writeSampleData(audioTrackIndex, encoded, compInfo)
                                 } else {
-                                    val copy = ByteBuffer.allocate(audioBufferInfo.size).put(encoded)
+                                    val copy = ByteBuffer.allocate(compInfo.size).put(encoded)
                                     copy.flip()
                                     val infoCopy = MediaCodec.BufferInfo().apply {
-                                        set(0, audioBufferInfo.size, audioBufferInfo.presentationTimeUs, audioBufferInfo.flags)
+                                        set(0, compInfo.size, monotonicPtsUs, compInfo.flags)
                                     }
                                     pendingAudioFrames.add(copy to infoCopy)
                                 }
@@ -315,6 +370,7 @@ object Mp4VideoExporter {
             runCatching { audioCodec?.stop(); audioCodec?.release() }
             runCatching { inputSurface.release() }
             runCatching { if (muxerStarted) muxer.stop(); muxer.release() }
+            MotionXRenderer.clearCaches()
             if (exportFailedOrCancelled) {
                 runCatching { if (outFile.exists()) outFile.delete() }
             }

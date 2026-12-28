@@ -23,6 +23,7 @@ import com.studio.app.engine.Mp4VideoExporter
 import com.studio.app.engine.SfxTag
 import com.studio.app.engine.SoundEffectsEngine
 import com.studio.app.engine.StoryAndJsonEngine
+import com.studio.app.engine.TimelineSyncEngine
 import com.studio.app.engine.render.RenderPrimitives
 import com.studio.app.model.*
 import kotlinx.coroutines.CancellationException
@@ -43,7 +44,7 @@ enum class StudioRoute(val title: String) {
     CATEGORY_STUDIO("Genre & Twist Studio"),
     CHARACTER_DESIGNER("Character Designer"),
     STOCK_LIBRARY("Stock Library"),
-    PROJECTS("My Projects"),
+    PROJECTS("My Videos"),
     PREVIEW("Studio Preview"),
     VOICEOVER_SCRIPT("Voiceover Script"),
     GUIDE("Step-by-Step Guide"),
@@ -127,6 +128,12 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
     private val _isSynthesizingVoice = MutableStateFlow(false)
     val isSynthesizingVoice: StateFlow<Boolean> = _isSynthesizingVoice.asStateFlow()
 
+    private val _voiceSynthProgress = MutableStateFlow(0f)
+    val voiceSynthProgress: StateFlow<Float> = _voiceSynthProgress.asStateFlow()
+
+    private val _voiceSynthStatus = MutableStateFlow("")
+    val voiceSynthStatus: StateFlow<String> = _voiceSynthStatus.asStateFlow()
+
     // Export state
     private val _isExporting = MutableStateFlow(false)
     val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
@@ -160,8 +167,8 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
 
     private var playJob: Job? = null
     private var exportJob: Job? = null
+    private var voiceSynthJob: Job? = null
     private var sfxPrepJob: Job? = null
-    private var lastSpokenSceneIndex = -1
     private var activeRecordingFile: File? = null
 
     init {
@@ -175,6 +182,14 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearToast() {
         _toastMessage.value = null
+    }
+
+    fun selectRootTab(route: StudioRoute) {
+        if (currentRoute.value == route && _routeStack.value.size == 1) return
+        if (currentRoute.value == StudioRoute.PREVIEW) {
+            pause()
+        }
+        _routeStack.value = listOf(route)
     }
 
     fun navigateTo(route: StudioRoute) {
@@ -224,9 +239,8 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
             _playTimeSec.value = 0f
         }
         _isPlaying.value = true
-        lastSpokenSceneIndex = -1
 
-        // Play attached audio track if available
+        // Play the single master WAV track if available (identical to MP4 export; no live device TTS)
         val audioFile = proj.audioPath?.let { File(it) }?.takeIf { it.exists() }
         if (audioFile != null) {
             val startAt = (_playTimeSec.value - proj.audioOffsetSec).coerceAtLeast(0f)
@@ -265,24 +279,8 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
                     if (idx != _selectedSceneIdx.value) {
                         _selectedSceneIdx.value = idx
                     }
-                    if (idx != lastSpokenSceneIndex && currentProj.voiceoverEnabled && audioFile == null) {
-                        lastSpokenSceneIndex = idx
-                        speakSceneAt(currentProj, idx)
-                    }
                 }
             }
-        }
-    }
-
-    private fun speakSceneAt(proj: ProjectDocument, idx: Int) {
-        val sc = proj.cartoonScenes.getOrNull(idx) ?: return
-        if (sc.spokenLine.isNotBlank()) {
-            audioEngine.speakLineWithEmotion(
-                sc.spokenLine, sc.emotion,
-                proj.voiceoverSpeed * _playbackSpeed.value,
-                proj.voicePitch,
-                proj.voiceTonePreset
-            )
         }
     }
 
@@ -303,7 +301,6 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         updateLiveAudioAmp(proj, clamped)
         _selectedSceneIdx.value = MotionXRenderer.sceneIndexAtTime(proj, clamped)
         if (_isPlaying.value) {
-            lastSpokenSceneIndex = -1
             val audioFile = proj.audioPath?.let { File(it) }?.takeIf { it.exists() }
             if (audioFile != null) {
                 val startAt = (clamped - proj.audioOffsetSec).coerceAtLeast(0f)
@@ -419,7 +416,68 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateProject(transform: (ProjectDocument) -> ProjectDocument) {
         pushUndo()
-        _project.value = transform(_project.value)
+        val prev = _project.value
+        val transformed = transform(prev)
+        val next = invalidateAudioIfScriptOrVoiceChanged(prev, transformed)
+        _project.value = next
+        if (prev.audioPath != null && next.audioPath == null) {
+            audioEngine.stopPlayback()
+            _audioAnalysis.value = null
+            _audioAmplitude.value = -1f
+        }
+    }
+
+    private fun invalidateAudioIfScriptOrVoiceChanged(
+        prev: ProjectDocument,
+        next: ProjectDocument
+    ): ProjectDocument {
+        // Do not invalidate if this transform itself just attached a new audio track or timeline
+        if (next.audioPath != prev.audioPath || next.timeline != prev.timeline) {
+            return next
+        }
+        val voiceSettingsChanged = prev.voiceoverSpeed != next.voiceoverSpeed ||
+            prev.voicePitch != next.voicePitch ||
+            prev.voiceTonePreset != next.voiceTonePreset
+        val scenesChanged = prev.cartoonScenes.size != next.cartoonScenes.size ||
+            prev.cartoonScenes.zip(next.cartoonScenes).any { (a, b) ->
+                a.id != b.id ||
+                    a.spokenLine != b.spokenLine ||
+                    a.speaker != b.speaker ||
+                    a.emotion != b.emotion
+            }
+        if (!voiceSettingsChanged && !scenesChanged) {
+            return next
+        }
+
+        // Recompute VoicePart cacheKeys: unchanged lines keep READY metadata; changed lines go PENDING
+        val refreshedParts = TimelineSyncEngine.buildVoicePartList(
+            project = next,
+            settings = settings.value,
+            customCharacters = customCharacters.value
+        )
+        val staleSceneIndices = refreshedParts
+            .filter { it.status != VoicePartStatus.READY }
+            .map { it.sceneIndex }
+            .toSet()
+        val resetScenes = if (staleSceneIndices.isEmpty() && next.timeline?.isAudioMaster == true) {
+            next.cartoonScenes
+        } else {
+            next.cartoonScenes.mapIndexed { idx, sc ->
+                if (idx in staleSceneIndices || staleSceneIndices.isEmpty()) {
+                    sc.copy(speechStartSec = -1f, speechEndSec = -1f)
+                } else sc
+            }
+        }
+        // Only preserve old audioPath if zero voice parts are stale and voice is still valid
+        val hasStale = refreshedParts.any { it.status != VoicePartStatus.READY }
+        return next.copy(
+            cartoonScenes = resetScenes,
+            voiceParts = refreshedParts,
+            timeline = if (hasStale || scenesChanged || voiceSettingsChanged) null else next.timeline,
+            audioPath = if (hasStale || scenesChanged || voiceSettingsChanged) null else next.audioPath,
+            audioName = if (hasStale || scenesChanged || voiceSettingsChanged) null else next.audioName,
+            audioOffsetSec = if (hasStale) 0f else next.audioOffsetSec
+        )
     }
 
     fun loadStockTemplate(template: StockStoryTemplate, openPreview: Boolean = true) {
@@ -606,12 +664,13 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun stopVoiceRecording() {
-        audioEngine.stopRecording()
         _isRecording.value = false
-        val file = activeRecordingFile ?: return
+        val file = activeRecordingFile
         viewModelScope.launch {
-            delay(180L)
-            if (file.exists() && file.length() > 44) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                audioEngine.stopRecording()
+            }
+            if (file != null && file.exists() && file.length() > 44) {
                 attachAudioFile(file, "Recorded Voiceover")
             }
         }
@@ -799,38 +858,119 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun cancelVoiceSynthesis() {
+        if (!_isSynthesizingVoice.value) return
+        voiceSynthJob?.cancel()
+        voiceSynthJob = null
+        _voiceSynthStatus.value = "Voice generation cancelled"
+        showToast("Voice generation cancelled")
+    }
+
     /**
-     * Synthesizes emotion-paced slower TTS voiceover for the active project (or custom script)
-     * and attaches it as a real WAV track.
+     * Synthesizes each scene's voiceover BEFORE rendering video, trims leading silence,
+     * measures exact decoded sample counts, and locks the project's [MasterTimeline]
+     * so every scene duration = measured audio duration + 150 ms tail padding.
      */
     fun generateVoiceoverAudioFromScript() {
         if (_isSynthesizingVoice.value) return
-        viewModelScope.launch {
+        voiceSynthJob?.cancel()
+        voiceSynthJob = viewModelScope.launch {
             _isSynthesizingVoice.value = true
-            val proj = _project.value
-            val cfg = settings.value
-            val clean = StoryAndJsonEngine.buildCleanVoiceoverScript(proj)
-            if (cfg.isCartesiaReady) {
-                showToast("Generating Cartesia AI voices (Boy/Girl/Young/Old/Ghost)...")
-            } else if (StoryAndJsonEngine.containsBanglaScript(clean) && !audioEngine.isBanglaTtsAvailable()) {
-                showToast("Synthesizing Bangla voiceover (verify Android Bangla TTS voice if silent)")
-            } else {
-                showToast("Generating emotion-paced slower voiceover...")
+            _voiceSynthProgress.value = 0f
+            _voiceSynthStatus.value = "Preparing voice synthesis..."
+            try {
+                val proj = _project.value
+                val cfg = settings.value
+                val clean = StoryAndJsonEngine.buildCleanVoiceoverScript(proj)
+                if (cfg.isCartesiaReady) {
+                    showToast("Generating Cartesia AI voices (Boy/Girl/Young/Old/Ghost)...")
+                } else if (StoryAndJsonEngine.containsBanglaScript(clean) && !audioEngine.isBanglaTtsAvailable()) {
+                    showToast("Synthesizing Bangla voiceover (verify Android Bangla TTS voice if silent)")
+                } else {
+                    showToast("Generating synced emotion voiceover...")
+                }
+                val result = audioEngine.synthesizeProjectVoicePartsMaster(
+                    project = proj,
+                    cartesiaSettings = cfg,
+                    customCharacters = customCharacters.value,
+                    fps = 30,
+                    onProgress = { p ->
+                        _voiceSynthProgress.value = p
+                        _voiceSynthStatus.value = "Synthesizing voice parts ${(p * 100).toInt()}%"
+                    },
+                    onStatus = { note -> _voiceSynthStatus.value = note }
+                )
+                if (result != null) {
+                    pushUndo()
+                    _project.value = result.updatedProject
+                    _playTimeSec.value = 0f
+                    _selectedSceneIdx.value = 0
+                    if (result.failedParts.isEmpty() && result.wavFile.exists() && result.timeline.totalSamples > 0L) {
+                        val analysis = audioEngine.analyzeAudioWav(result.wavFile)
+                        _audioAnalysis.value = analysis
+                        updateLiveAudioAmp(result.updatedProject, 0f)
+                        _voiceSynthProgress.value = 1f
+                    } else {
+                        _audioAnalysis.value = null
+                        _audioAmplitude.value = -1f
+                        _voiceSynthProgress.value = 0f
+                    }
+                    showToast(result.statusNote ?: "Voiceover synced to master timeline")
+                } else {
+                    showToast(_voiceSynthStatus.value.ifBlank { "Voice engine unavailable" })
+                }
+            } catch (_: CancellationException) {
+                _voiceSynthStatus.value = "Voice generation cancelled"
+            } catch (e: Exception) {
+                _voiceSynthStatus.value = "Voice error: ${e.message ?: "Unknown error"}"
+                showToast("Voice error: ${e.message ?: "Could not synthesize audio"}")
+            } finally {
+                _isSynthesizingVoice.value = false
+                voiceSynthJob = null
             }
-            var statusNote: String? = null
-            val wav = audioEngine.synthesizeProjectVoiceoverWav(
-                project = proj,
-                cartesiaSettings = cfg,
-                customCharacters = customCharacters.value,
-                onStatus = { statusNote = it }
-            )
-            _isSynthesizingVoice.value = false
-            if (wav != null && wav.exists()) {
-                val label = if (cfg.isCartesiaReady) "Cartesia AI Multi-Voice" else "Emotion Voiceover (Slower)"
-                attachAudioFile(wav, label)
-                statusNote?.let { showToast(it) }
-            } else {
-                showToast(statusNote ?: "Voice engine unavailable")
+        }
+    }
+
+    /**
+     * Retries synthesis for a single failed or stale [VoicePart], keeping all other
+     * cached READY lines intact, then rebuilds the sample-exact master timeline and WAV.
+     */
+    fun retryVoicePart(partId: String) {
+        if (_isSynthesizingVoice.value) return
+        voiceSynthJob?.cancel()
+        voiceSynthJob = viewModelScope.launch {
+            _isSynthesizingVoice.value = true
+            _voiceSynthProgress.value = 0f
+            _voiceSynthStatus.value = "Retrying failed line..."
+            try {
+                val result = audioEngine.synthesizeProjectVoicePartsMaster(
+                    project = _project.value,
+                    cartesiaSettings = settings.value,
+                    customCharacters = customCharacters.value,
+                    fps = 30,
+                    onlyPartIds = setOf(partId),
+                    onProgress = { p -> _voiceSynthProgress.value = p },
+                    onStatus = { note -> _voiceSynthStatus.value = note }
+                )
+                if (result != null) {
+                    _project.value = result.updatedProject
+                    if (result.failedParts.isEmpty() && result.wavFile.exists() && result.timeline.totalSamples > 0L) {
+                        _audioAnalysis.value = audioEngine.analyzeAudioWav(result.wavFile)
+                        updateLiveAudioAmp(result.updatedProject, _playTimeSec.value)
+                        _voiceSynthProgress.value = 1f
+                    }
+                    showToast(result.statusNote ?: "Retry finished")
+                } else {
+                    showToast("Retry failed — check voice engine or API key")
+                }
+            } catch (_: CancellationException) {
+                _voiceSynthStatus.value = "Retry cancelled"
+            } catch (e: Exception) {
+                _voiceSynthStatus.value = "Retry error: ${e.message ?: "Unknown error"}"
+                showToast("Retry error: ${e.message ?: "Could not retry line"}")
+            } finally {
+                _isSynthesizingVoice.value = false
+                voiceSynthJob = null
             }
         }
     }
@@ -841,30 +981,49 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
             showToast("Enter or paste voiceover text first")
             return
         }
-        viewModelScope.launch {
+        voiceSynthJob?.cancel()
+        voiceSynthJob = viewModelScope.launch {
             _isSynthesizingVoice.value = true
-            val proj = _project.value
-            val cfg = settings.value
-            if (cfg.isCartesiaReady) {
-                showToast("Generating Cartesia AI voiceover...")
-            } else if (StoryAndJsonEngine.containsBanglaScript(rawText) && !audioEngine.isBanglaTtsAvailable()) {
-                showToast("Synthesizing Bangla script (verify Android Bangla TTS voice if silent)")
-            } else {
-                showToast("Synthesizing custom emotion voiceover...")
-            }
-            val wav = audioEngine.synthesizeCustomScriptWav(
-                rawText = rawText,
-                baseSpeed = proj.voiceoverSpeed,
-                basePitch = proj.voicePitch,
-                preset = proj.voiceTonePreset,
-                cartesiaSettings = cfg
-            )
-            _isSynthesizingVoice.value = false
-            if (wav != null && wav.exists()) {
-                val label = if (cfg.isCartesiaReady) "Cartesia AI Custom Voice" else "Custom Voiceover (Slower)"
-                attachAudioFile(wav, label)
-            } else {
-                showToast("Could not synthesize audio for this script")
+            _voiceSynthProgress.value = 0f
+            _voiceSynthStatus.value = "Synthesizing custom voiceover..."
+            try {
+                val proj = _project.value
+                val cfg = settings.value
+                if (cfg.isCartesiaReady) {
+                    showToast("Generating Cartesia AI voiceover...")
+                } else if (StoryAndJsonEngine.containsBanglaScript(rawText) && !audioEngine.isBanglaTtsAvailable()) {
+                    showToast("Synthesizing Bangla script (verify Android Bangla TTS voice if silent)")
+                } else {
+                    showToast("Synthesizing custom emotion voiceover...")
+                }
+                val wav = audioEngine.synthesizeCustomScriptWav(
+                    rawText = rawText,
+                    baseSpeed = proj.voiceoverSpeed,
+                    basePitch = proj.voicePitch,
+                    preset = proj.voiceTonePreset,
+                    cartesiaSettings = cfg,
+                    onProgress = { p ->
+                        _voiceSynthProgress.value = p
+                        _voiceSynthStatus.value = "Synthesizing script ${(p * 100).toInt()}%"
+                    }
+                )
+                if (wav != null && wav.exists()) {
+                    val label = if (cfg.isCartesiaReady) "Cartesia AI Custom Voice" else "Custom Voiceover (Synced)"
+                    attachAudioFile(wav, label)
+                    _voiceSynthProgress.value = 1f
+                    _voiceSynthStatus.value = "Custom voiceover ready"
+                } else {
+                    _voiceSynthStatus.value = "Could not synthesize audio for this script"
+                    showToast("Could not synthesize audio for this script")
+                }
+            } catch (_: CancellationException) {
+                _voiceSynthStatus.value = "Voice generation cancelled"
+            } catch (e: Exception) {
+                _voiceSynthStatus.value = "Voice error: ${e.message ?: "Unknown error"}"
+                showToast("Voice error: ${e.message ?: "Could not synthesize audio"}")
+            } finally {
+                _isSynthesizingVoice.value = false
+                voiceSynthJob = null
             }
         }
     }
@@ -928,17 +1087,37 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
             _exportProgress.value = 0.02f
             _exportStatus.value = "Preparing video & voiceover..."
             try {
-                val proj = _project.value
+                var proj = _project.value
                 var audioFile = proj.audioPath?.let { File(it) }?.takeIf { it.exists() }
-                if (audioFile == null && proj.voiceoverEnabled) {
-                    _exportStatus.value = "Synthesizing slower emotional voiceover..."
-                    audioFile = audioEngine.synthesizeProjectVoiceoverWav(
+                val hasUnreadyParts = proj.voiceParts.any { it.status != VoicePartStatus.READY }
+                val needsSynthOnExport = proj.voiceoverEnabled && (audioFile == null || hasUnreadyParts)
+                if (needsSynthOnExport) {
+                    _exportStatus.value = "Synthesizing voice parts master before render..."
+                    val synthResult = audioEngine.synthesizeProjectVoicePartsMaster(
                         project = proj,
                         cartesiaSettings = settings.value,
                         customCharacters = customCharacters.value,
-                        onProgress = { p -> _exportProgress.value = p * 0.25f }
+                        fps = quality.fps,
+                        onProgress = { p -> _exportProgress.value = p * 0.25f },
+                        onStatus = { note -> _exportStatus.value = note }
                     )
+                    if (synthResult == null) {
+                        _exportStatus.value = "Export stopped: voice engine unavailable"
+                        showToast("Voice engine unavailable — add a Cartesia key or install device TTS")
+                        return@launch
+                    }
+                    proj = synthResult.updatedProject
+                    _project.value = proj
+                    if (synthResult.failedParts.isNotEmpty()) {
+                        val firstFail = synthResult.failedParts.first()
+                        _exportStatus.value = "Export paused: ${synthResult.failedParts.size} voice line(s) failed (${firstFail.speaker})"
+                        showToast("Retry failed voice line before exporting: ${firstFail.speaker}")
+                        return@launch
+                    }
+                    audioFile = synthResult.wavFile
+                    _audioAnalysis.value = audioEngine.analyzeAudioWav(synthResult.wavFile)
                 }
+                val synthesizedOnExport = needsSynthOnExport
                 val saved = Mp4VideoExporter.exportProjectToMp4(
                     context = getApplication(),
                     project = proj,
@@ -946,7 +1125,7 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
                     quality = quality,
                     wavAudioFile = audioFile
                 ) { frac, msg ->
-                    _exportProgress.value = if (proj.audioPath == null && proj.voiceoverEnabled) 0.25f + frac * 0.75f else frac
+                    _exportProgress.value = if (synthesizedOnExport) 0.25f + frac * 0.75f else frac
                     _exportStatus.value = msg
                 }
                 _lastExportedMp4.value = saved.cacheFile
@@ -999,35 +1178,47 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
 
     fun exportAndShareThumbnail() {
         viewModelScope.launch {
-            val saved = Mp4VideoExporter.exportThumbnailPng(
-                getApplication(), _project.value, customCharacters.value, _playTimeSec.value
-            )
-            showToast(if (saved.savedToPublicStorage) "Saved to ${saved.displayPath}" else "Thumbnail exported")
-            shareFile(saved.cacheFile, "image/png", "${_project.value.title} Thumbnail", saved.publicUri)
+            runCatching {
+                val saved = Mp4VideoExporter.exportThumbnailPng(
+                    getApplication(), _project.value, customCharacters.value, _playTimeSec.value
+                )
+                showToast(if (saved.savedToPublicStorage) "Saved to ${saved.displayPath}" else "Thumbnail exported")
+                shareFile(saved.cacheFile, "image/png", "${_project.value.title} Thumbnail", saved.publicUri)
+            }.onFailure { err ->
+                showToast("Thumbnail export failed: ${err.message ?: "I/O error"}")
+            }
         }
     }
 
     fun exportAndShareSrt() {
         viewModelScope.launch {
-            val srt = StoryAndJsonEngine.buildSrtSubtitles(_project.value)
-            val fileName = "captions_${System.currentTimeMillis()}.srt"
-            val saved = Mp4VideoExporter.exportTextArtifact(
-                getApplication(), fileName, srt, "application/x-subrip"
-            )
-            showToast(if (saved.savedToPublicStorage) "Saved to ${saved.displayPath}" else "SRT exported")
-            shareFile(saved.cacheFile, "text/plain", "${_project.value.title} Subtitles (.srt)", saved.publicUri)
+            runCatching {
+                val srt = StoryAndJsonEngine.buildSrtSubtitles(_project.value)
+                val fileName = "captions_${System.currentTimeMillis()}.srt"
+                val saved = Mp4VideoExporter.exportTextArtifact(
+                    getApplication(), fileName, srt, "application/x-subrip"
+                )
+                showToast(if (saved.savedToPublicStorage) "Saved to ${saved.displayPath}" else "SRT exported")
+                shareFile(saved.cacheFile, "text/plain", "${_project.value.title} Subtitles (.srt)", saved.publicUri)
+            }.onFailure { err ->
+                showToast("SRT export failed: ${err.message ?: "I/O error"}")
+            }
         }
     }
 
     fun exportAndShareProjectJson() {
         viewModelScope.launch {
-            val json = StoryAndJsonEngine.serializeProject(_project.value)
-            val fileName = "project_${System.currentTimeMillis()}.json"
-            val saved = Mp4VideoExporter.exportTextArtifact(
-                getApplication(), fileName, json, "application/json"
-            )
-            showToast(if (saved.savedToPublicStorage) "Saved to ${saved.displayPath}" else "JSON exported")
-            shareFile(saved.cacheFile, "application/json", "${_project.value.title} Project (.json)", saved.publicUri)
+            runCatching {
+                val json = StoryAndJsonEngine.serializeProject(_project.value)
+                val fileName = "project_${System.currentTimeMillis()}.json"
+                val saved = Mp4VideoExporter.exportTextArtifact(
+                    getApplication(), fileName, json, "application/json"
+                )
+                showToast(if (saved.savedToPublicStorage) "Saved to ${saved.displayPath}" else "JSON exported")
+                shareFile(saved.cacheFile, "application/json", "${_project.value.title} Project (.json)", saved.publicUri)
+            }.onFailure { err ->
+                showToast("JSON export failed: ${err.message ?: "I/O error"}")
+            }
         }
     }
 
@@ -1178,7 +1369,11 @@ class MotionXViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        voiceSynthJob?.cancel()
+        exportJob?.cancel()
         pause()
+        SoundEffectsEngine.stopPreviewSfx()
+        MotionXRenderer.clearCaches()
         audioEngine.release()
     }
 }

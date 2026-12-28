@@ -33,7 +33,7 @@ object MotionXRenderer {
 
     fun clearCaches() {
         synchronized(transitionLock) {
-            dissolveBitmap?.recycle()
+            dissolveBitmap?.takeIf { !it.isRecycled }?.recycle()
             dissolveBitmap = null
             dissolveCanvas = null
         }
@@ -41,24 +41,11 @@ object MotionXRenderer {
 
     fun sceneIndexAtTime(project: ProjectDocument, timeSec: Float): Int {
         val safeT = SkeletalRig2D.sanitizeTime(timeSec)
-        val durations = project.cartoonScenes.map { it.durationSec }
-        if (durations.isEmpty()) return 0
-        var cursor = 0f
-        for (i in durations.indices) {
-            cursor += durations[i].coerceAtLeast(0.5f)
-            if (safeT < cursor) return i
-        }
-        return durations.lastIndex
+        return TimelineSyncEngine.sceneIndexAndLocalTime(project, safeT).first
     }
 
-    fun sceneStartTime(project: ProjectDocument, index: Int): Float {
-        val durations = project.cartoonScenes.map { it.durationSec }
-        var sum = 0f
-        for (i in 0 until index.coerceIn(0, durations.size)) {
-            sum += durations[i].coerceAtLeast(0.5f)
-        }
-        return sum
-    }
+    fun sceneStartTime(project: ProjectDocument, index: Int): Float =
+        TimelineSyncEngine.sceneStartTimeSec(project, index)
 
     fun drawFrame(
         canvas: Canvas,
@@ -106,19 +93,7 @@ object MotionXRenderer {
             return
         }
 
-        var cursor = 0f
-        var activeIdx = scenes.lastIndex
-        var localT = 0f
-        for (i in scenes.indices) {
-            val dur = scenes[i].durationSec.coerceAtLeast(0.5f)
-            if (timeSec < cursor + dur || i == scenes.lastIndex) {
-                activeIdx = i
-                localT = (timeSec - cursor).coerceIn(0f, dur)
-                break
-            }
-            cursor += dur
-        }
-
+        val (activeIdx, localT) = TimelineSyncEngine.sceneIndexAndLocalTime(project, timeSec)
         val sc = scenes[activeIdx]
         val prevScene = if (activeIdx > 0) scenes[activeIdx - 1] else null
         val prevSameBg = if (prevScene != null && prevScene.bgId == sc.bgId) prevScene else null

@@ -29,10 +29,12 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.studio.app.R
 import com.studio.app.engine.MotionXRenderer
 import com.studio.app.engine.SfxTag
 import com.studio.app.engine.SoundEffectsEngine
@@ -464,7 +466,6 @@ fun MotionXTopBar(
     canGoBack: Boolean,
     darkTheme: Boolean,
     onBack: () -> Unit,
-    onOpenMenu: () -> Unit,
     onToggleTheme: () -> Unit,
     onOpenGuide: () -> Unit
 ) {
@@ -473,7 +474,7 @@ fun MotionXTopBar(
             title = {
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = if (route == StudioRoute.HOME) "2D Studio" else route.title,
+                        text = if (route == StudioRoute.HOME) stringResource(R.string.app_name) else route.title,
                         style = MaterialTheme.typography.titleLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -494,13 +495,6 @@ fun MotionXTopBar(
                         modifier = Modifier.testTag("nav_back_button")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Go back")
-                    }
-                } else {
-                    IconButton(
-                        onClick = onOpenMenu,
-                        modifier = Modifier.testTag("nav_menu_button")
-                    ) {
-                        Icon(Icons.Filled.Menu, contentDescription = "Open studio menu")
                     }
                 }
             },
@@ -530,84 +524,79 @@ fun MotionXTopBar(
     }
 }
 
+private data class BottomNavTab(
+    val route: StudioRoute,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
 @Composable
-fun StudioDrawerContent(
+fun StudioBottomBar(
     currentRoute: StudioRoute,
-    projectCount: Int,
-    onNavigate: (StudioRoute) -> Unit,
-    onClose: () -> Unit
+    onSelectTab: (StudioRoute) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    ModalDrawerSheet(
-        drawerContainerColor = MaterialTheme.colorScheme.surface,
-        drawerShape = RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxHeight()
-                .padding(horizontal = StudioSpace.md, vertical = StudioSpace.lg),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(StudioSpace.sm),
-                modifier = Modifier.padding(bottom = StudioSpace.sm)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "2D",
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                }
-                Column {
-                    Text("2D Studio", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "Developer: Tofazzal Hossain",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            FilmTickRule(markerFraction = 0.14f, tickCount = 24)
-            Spacer(Modifier.height(StudioSpace.xs))
-
-            val items = listOf(
-                Triple(StudioRoute.HOME, Icons.Outlined.Home, "Studio Desk"),
-                Triple(StudioRoute.STOCK_LIBRARY, Icons.Outlined.CollectionsBookmark, "Stock Library"),
-                Triple(StudioRoute.CATEGORY_STUDIO, Icons.Outlined.Category, "Genre & Twist"),
-                Triple(StudioRoute.CHARACTER_DESIGNER, Icons.Outlined.Face, "Character Rig"),
-                Triple(StudioRoute.VOICEOVER_SCRIPT, Icons.Outlined.RecordVoiceOver, "Voiceover Script"),
-                Triple(StudioRoute.PROJECTS, Icons.Outlined.FolderOpen, "Projects ($projectCount)"),
-                Triple(StudioRoute.ALL_FEATURES, Icons.Outlined.GridView, "All Tools"),
-                Triple(StudioRoute.GUIDE, Icons.AutoMirrored.Outlined.MenuBook, "Walkthrough"),
-                Triple(StudioRoute.SETTINGS, Icons.Outlined.Settings, "Settings"),
-                Triple(StudioRoute.DEVELOPER, Icons.Outlined.Person, "About")
+    val tabs = remember {
+        listOf(
+            BottomNavTab(
+                route = StudioRoute.HOME,
+                label = "Home",
+                selectedIcon = Icons.Filled.Home,
+                unselectedIcon = Icons.Outlined.Home,
+                testTag = "bottom_nav_home"
+            ),
+            BottomNavTab(
+                route = StudioRoute.PROJECTS,
+                label = "My Videos",
+                selectedIcon = Icons.Filled.VideoLibrary,
+                unselectedIcon = Icons.Outlined.VideoLibrary,
+                testTag = "bottom_nav_projects"
+            ),
+            BottomNavTab(
+                route = StudioRoute.SETTINGS,
+                label = "Settings",
+                selectedIcon = Icons.Filled.Settings,
+                unselectedIcon = Icons.Outlined.Settings,
+                testTag = "bottom_nav_settings"
             )
+        )
+    }
 
-            items.forEach { (route, icon, label) ->
-                NavigationDrawerItem(
-                    label = { Text(label, style = MaterialTheme.typography.titleSmall) },
-                    selected = currentRoute == route,
-                    shape = MaterialTheme.shapes.small,
-                    colors = NavigationDrawerItemDefaults.colors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        selectedIconColor = MaterialTheme.colorScheme.primary
-                    ),
-                    onClick = {
-                        onNavigate(route)
-                        onClose()
+    Column(modifier = modifier.background(MaterialTheme.colorScheme.surface)) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        NavigationBar(
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp
+        ) {
+            tabs.forEach { tab ->
+                val selected = currentRoute == tab.route
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { onSelectTab(tab.route) },
+                    icon = {
+                        Icon(
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = tab.label
+                        )
                     },
-                    icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                    modifier = Modifier.testTag("drawer_item_${route.name.lowercase()}")
+                    label = {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    modifier = Modifier.testTag(tab.testTag)
                 )
             }
         }

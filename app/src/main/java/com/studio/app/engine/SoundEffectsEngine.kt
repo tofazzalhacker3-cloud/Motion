@@ -911,27 +911,45 @@ object SoundEffectsEngine {
         project: ProjectDocument,
         voicePcm: ShortArray? = null
     ): ShortArray {
-        val totalDur = project.totalDurationSec.coerceAtLeast(0.5f)
-        val totalSamples = (totalDur * SAMPLE_RATE).roundToInt().coerceAtLeast(1024)
+        val totalSamples = TimelineSyncEngine.totalProjectSamples(project, SAMPLE_RATE)
+            .coerceIn(1024L, Int.MAX_VALUE.toLong()).toInt()
         if (!project.sfxEnabled || project.sfxVolume <= 0.01f) {
             return ShortArray(totalSamples)
         }
 
-        val ambMix = FloatArray(totalSamples)
-        val hitMix = FloatArray(totalSamples)
+        val out = ShortArray(totalSamples)
         val vol = project.sfxVolume.coerceIn(0f, 1.2f)
-        var cursorSec = 0f
+        val vp = voicePcm?.takeIf { it.isNotEmpty() }
+        val offsetSamples = (project.audioOffsetSec * SAMPLE_RATE).roundToInt()
+        val envWin = (0.05f * SAMPLE_RATE).roundToInt().coerceAtLeast(1)
+        val tl = project.timeline
+        var duckSmooth = 0f
 
+        var runningStart = 0
         project.cartoonScenes.forEachIndexed { idx, sc ->
-            val dur = sc.durationSec.coerceAtLeast(0.5f)
-            val sceneStart = (cursorSec * SAMPLE_RATE).roundToInt()
+            val span = if (tl != null && tl.isAudioMaster && idx < tl.sceneSpans.size && tl.sampleRate == SAMPLE_RATE) {
+                tl.sceneSpans[idx]
+            } else null
+
+            val sceneStart = (span?.startSample?.toInt() ?: runningStart).coerceIn(0, totalSamples)
+            val sceneEnd = (span?.endSample?.toInt() ?: (sceneStart + (sc.durationSec.coerceAtLeast(0.5f).toDouble() * SAMPLE_RATE).roundToInt()))
+                .coerceIn(sceneStart, totalSamples)
+            val sceneLen = (sceneEnd - sceneStart).coerceAtLeast(0)
+            runningStart = sceneEnd
+            if (sceneLen <= 0) return@forEachIndexed
+
+            val dur = sceneLen.toFloat() / SAMPLE_RATE.toFloat()
             val tags = effectiveSfxForCartoonScene(sc, project)
+            if (tags.isEmpty()) return@forEachIndexed
+
+            val ambMix = FloatArray(sceneLen)
+            val hitMix = FloatArray(sceneLen)
             val isRun = sc.actors.any { it.action == CharacterAction.RUN }
             for (tag in tags) {
                 val g = tag.defaultGain * vol
                 if (tag.isAmbient) {
                     val clip = renderSingleSfxPcm(tag, dur, seed = idx * 31 + 7)
-                    addClip(ambMix, clip, sceneStart, g, fadeInMs = 180f, fadeOutMs = 240f)
+                    addClip(ambMix, clip, 0, g, fadeInMs = 180f, fadeOutMs = 240f)
                 } else {
                     when (tag) {
                         SfxTag.FOOTSTEPS -> {
@@ -940,15 +958,15 @@ object SoundEffectsEngine {
                             val arr = FloatArray((clipDur * SAMPLE_RATE).roundToInt().coerceAtLeast(1024))
                             synthesizeFootsteps(arr, rng, if (isRun) 0.25f else 0.42f)
                             val sClip = ShortArray(arr.size) { (tanh(arr[it].toDouble()) * 30000).roundToInt().coerceIn(-32767, 32767).toShort() }
-                            addClip(hitMix, sClip, sceneStart, g, fadeInMs = 12f, fadeOutMs = 80f)
+                            addClip(hitMix, sClip, 0, g, fadeInMs = 12f, fadeOutMs = 80f)
                         }
                         SfxTag.PHONE_RING -> {
                             val clip = renderSingleSfxPcm(tag, min(dur, 1.8f), seed = idx * 19)
-                            addClip(hitMix, clip, sceneStart + (0.08f * SAMPLE_RATE).roundToInt(), g)
+                            addClip(hitMix, clip, (0.08f * SAMPLE_RATE).roundToInt(), g)
                         }
                         SfxTag.THUNDER -> {
                             val clip = renderSingleSfxPcm(tag, min(dur, 2.2f), seed = idx * 23)
-                            addClip(hitMix, clip, sceneStart + (min(0.35f, dur * 0.18f) * SAMPLE_RATE).roundToInt(), g)
+                            addClip(hitMix, clip, (min(0.35f, dur * 0.18f) * SAMPLE_RATE).roundToInt(), g)
                         }
                         else -> {
                             val clip = renderSingleSfxPcm(tag, min(dur, tag.previewDurSec), seed = idx * 29)
@@ -958,46 +976,40 @@ object SoundEffectsEngine {
                                 SfxTag.SUCCESS, SfxTag.COINS -> min(0.24f, dur * 0.15f)
                                 else -> min(0.10f, dur * 0.08f)
                             }
-                            addClip(hitMix, clip, sceneStart + (delaySec * SAMPLE_RATE).roundToInt(), g)
+                            addClip(hitMix, clip, (delaySec * SAMPLE_RATE).roundToInt(), g)
                         }
                     }
                 }
             }
-            cursorSec += dur
-        }
 
-        val out = ShortArray(totalSamples)
-        val vp = voicePcm?.takeIf { it.isNotEmpty() }
-        val offsetSamples = (project.audioOffsetSec * SAMPLE_RATE).roundToInt()
-        val envWin = (0.05f * SAMPLE_RATE).roundToInt().coerceAtLeast(1)
-        var duckSmooth = 0f
-
-        for (i in 0 until totalSamples) {
-            if (vp != null && i % 64 == 0) {
-                val src = i - offsetSamples
-                var sumSq = 0.0
-                var count = 0
-                val end = (src + envWin).coerceAtMost(vp.size)
-                val start = src.coerceAtLeast(0)
-                if (end > start) {
-                    var k = start
-                    while (k < end) {
-                        val v = vp[k] / 32768.0
-                        sumSq += v * v
-                        count++
-                        k += 4
+            for (local in 0 until sceneLen) {
+                val i = sceneStart + local
+                if (vp != null && (i and 63) == 0) {
+                    val src = i - offsetSamples
+                    var sumSq = 0.0
+                    var count = 0
+                    val end = (src + envWin).coerceAtMost(vp.size)
+                    val start = src.coerceAtLeast(0)
+                    if (end > start) {
+                        var k = start
+                        while (k < end) {
+                            val v = vp[k] / 32768.0
+                            sumSq += v * v
+                            count++
+                            k += 4
+                        }
                     }
+                    val rms = if (count > 0) sqrt(sumSq / count).toFloat() else 0f
+                    val targetDuck = if (rms > 0.025f) ((rms - 0.025f) * 14f).coerceIn(0f, 1f) else 0f
+                    val coeff = if (targetDuck > duckSmooth) 0.30f else 0.06f
+                    duckSmooth += (targetDuck - duckSmooth) * coeff
                 }
-                val rms = if (count > 0) sqrt(sumSq / count).toFloat() else 0f
-                val targetDuck = if (rms > 0.025f) ((rms - 0.025f) * 14f).coerceIn(0f, 1f) else 0f
-                val coeff = if (targetDuck > duckSmooth) 0.30f else 0.06f
-                duckSmooth += (targetDuck - duckSmooth) * coeff
+                val ambGain = 1f - 0.66f * duckSmooth
+                val hitGain = 1f - 0.34f * duckSmooth
+                val mixed = ambMix[local] * ambGain + hitMix[local] * hitGain
+                val limited = tanh(mixed.toDouble() * 1.1).toFloat()
+                out[i] = (limited * 30500f).roundToInt().coerceIn(-32767, 32767).toShort()
             }
-            val ambGain = 1f - 0.66f * duckSmooth
-            val hitGain = 1f - 0.34f * duckSmooth
-            val mixed = ambMix[i] * ambGain + hitMix[i] * hitGain
-            val limited = tanh(mixed.toDouble() * 1.1).toFloat()
-            out[i] = (limited * 30500f).roundToInt().coerceIn(-32767, 32767).toShort()
         }
         return out
     }
@@ -1022,10 +1034,10 @@ object SoundEffectsEngine {
     }
 
     fun writeWavFile(file: File, pcm: ShortArray, sampleRate: Int = SAMPLE_RATE) {
-        val dataBytes = pcm.size * 2
+        val dataBytes = pcm.size.toLong() * 2L
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray())
-            putInt(36 + dataBytes)
+            putInt((36L + dataBytes).toInt())
             put("WAVE".toByteArray())
             put("fmt ".toByteArray())
             putInt(16)
@@ -1036,13 +1048,22 @@ object SoundEffectsEngine {
             putShort(2)
             putShort(16)
             put("data".toByteArray())
-            putInt(dataBytes)
+            putInt(dataBytes.toInt())
         }
-        FileOutputStream(file).use { fos ->
-            fos.write(header.array())
-            val buf = ByteBuffer.allocate(dataBytes).order(ByteOrder.LITTLE_ENDIAN)
-            buf.asShortBuffer().put(pcm)
-            fos.write(buf.array())
+        java.io.BufferedOutputStream(FileOutputStream(file), 65_536).use { out ->
+            out.write(header.array())
+            val byteBuf = ByteArray(8192 * 2)
+            var idx = 0
+            while (idx < pcm.size) {
+                val count = min(8192, pcm.size - idx)
+                for (k in 0 until count) {
+                    val s = pcm[idx + k].toInt()
+                    byteBuf[k * 2] = (s and 0xFF).toByte()
+                    byteBuf[k * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+                }
+                out.write(byteBuf, 0, count * 2)
+                idx += count
+            }
         }
     }
 

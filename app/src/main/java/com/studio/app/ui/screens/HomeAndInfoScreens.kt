@@ -1,16 +1,21 @@
 package com.studio.app.ui.screens
 
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -23,7 +28,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -35,8 +43,11 @@ import com.studio.app.data.MotionXCatalog
 import com.studio.app.data.local.AppThemeMode
 import com.studio.app.data.local.CartesiaDefaults
 import com.studio.app.data.local.StudioSettings
+import com.studio.app.engine.MotionXRenderer
+import com.studio.app.model.ArtLook
 import com.studio.app.model.AspectRatio
 import com.studio.app.model.CartesiaVoiceCategory
+import com.studio.app.model.CharacterRig
 import com.studio.app.model.ProjectDocument
 import com.studio.app.model.StockStoryTemplate
 import com.studio.app.ui.components.AccentPrimaryButton
@@ -53,22 +64,13 @@ import com.studio.app.viewmodel.StudioRoute
 @Composable
 fun HomeDashboardScreen(
     savedProjects: List<ProjectDocument>,
+    customCharacters: List<CharacterRig> = emptyList(),
     onNavigate: (StudioRoute) -> Unit,
     onLoadTemplate: (StockStoryTemplate) -> Unit,
     onOpenSavedProject: (ProjectDocument) -> Unit,
+    onOpenAllVideos: () -> Unit = { onNavigate(StudioRoute.PROJECTS) },
     modifier: Modifier = Modifier
 ) {
-    val indexTools = remember {
-        listOf(
-            IndexTool("01", "JSON to Video", "Parse script JSON into timed 2D scenes", Icons.Outlined.DataObject, StudioRoute.JSON_VIDEO),
-            IndexTool("02", "Audio to Video", "Align scenes & captions to voice pauses", Icons.Outlined.GraphicEq, StudioRoute.AUDIO_TO_VIDEO),
-            IndexTool("03", "Voiceover Script", "Clean spoken lines & slower emotion cues", Icons.Outlined.RecordVoiceOver, StudioRoute.VOICEOVER_SCRIPT),
-            IndexTool("04", "AI Prompt Builder", "Generate scene-locked 2D JSON prompts", Icons.Outlined.AutoAwesome, StudioRoute.AI_FORM),
-            IndexTool("05", "Genre & Twist", "Story frameworks with plot twists", Icons.Outlined.Psychology, StudioRoute.CATEGORY_STUDIO),
-            IndexTool("06", "Character Designer", "Customize outfits, skin & accessories", Icons.Outlined.Face, StudioRoute.CHARACTER_DESIGNER)
-        )
-    }
-
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -76,190 +78,64 @@ fun HomeDashboardScreen(
         contentPadding = PaddingValues(top = StudioSpace.sm, bottom = StudioSpace.xxl),
         verticalArrangement = Arrangement.spacedBy(StudioSpace.lg)
     ) {
-        // 1. Editorial Masthead + Signature Film Tick Ruler
-        item(key = "masthead") {
-            Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.xs)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "2D STUDIO DESK",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "AUTO SFX · ON",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                FilmTickRule(markerFraction = 0.28f)
-            }
-        }
-
-        // 2. Zero-Lag Live Animated 2D Studio Hero Banner + Single Primary CTA
-        item(key = "hero") {
+        // 1. Live Studio Banner + Single Large Primary Action
+        item(key = "hero_and_cta") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 640.dp),
-                verticalArrangement = Arrangement.spacedBy(StudioSpace.sm)
+                verticalArrangement = Arrangement.spacedBy(StudioSpace.md)
             ) {
                 StudioHeroBanner(
                     onClick = { onNavigate(StudioRoute.STORY_QUICK) }
                 )
 
-                AccentPrimaryButton(
-                    text = "New Story to Video",
-                    icon = Icons.Filled.AutoFixHigh,
+                Button(
                     onClick = { onNavigate(StudioRoute.STORY_QUICK) },
-                    testTag = "home_primary_cta"
-                )
-            }
-        }
-
-        // 3. Direct 2D Story Builder Launch Card (no mode selector)
-        item(key = "engines") {
-            Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.sm)) {
-                Text(
-                    text = "2D Story Builder",
-                    style = MaterialTheme.typography.titleLarge
-                )
-                EngineSpotlightCard(
-                    tag = "2D CARTOON ENGINE",
-                    title = "Build Multi-Scene 2D Story",
-                    subtitle = "Skeletal character rigs, weather, camera moves, voiceover & auto SFX",
-                    icon = Icons.Outlined.Movie,
-                    onClick = { onNavigate(StudioRoute.CREATE_2D) },
-                    testTag = "tile_create_2d",
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        // 4. Hairline Creation Index
-        item(key = "creation_index") {
-            Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.xs)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Studio Tools",
-                        style = MaterialTheme.typography.titleLarge
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 60.dp)
+                        .testTag("home_primary_cta"),
+                    shape = MaterialTheme.shapes.large,
+                    elevation = ButtonDefaults.buttonElevation(
+                        defaultElevation = 0.dp,
+                        pressedElevation = 0.dp
+                    ),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     )
-                    TextButton(
-                        onClick = { onNavigate(StudioRoute.ALL_FEATURES) },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("All Features")
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                indexTools.forEachIndexed { idx, tool ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 60.dp)
-                            .clickable { onNavigate(tool.route) }
-                            .padding(vertical = StudioSpace.sm)
-                            .testTag("tile_${tool.route.name.lowercase()}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(StudioSpace.sm)
-                    ) {
-                        Text(
-                            text = tool.number,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Icon(
-                            imageVector = tool.icon,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = tool.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = tool.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    if (idx < indexTools.lastIndex) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-            }
-        }
-
-        // 5. Quick Shortcut Strip
-        item(key = "shortcuts") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(StudioSpace.xs)
-            ) {
-                OutlinedButton(
-                    onClick = { onNavigate(StudioRoute.PREVIEW) },
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
-                    Icon(Icons.Outlined.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Stage Preview")
-                }
-                OutlinedButton(
-                    onClick = { onNavigate(StudioRoute.STOCK_LIBRARY) },
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Icon(Icons.Outlined.CollectionsBookmark, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Stock Library")
-                }
-                OutlinedButton(
-                    onClick = { onNavigate(StudioRoute.GUIDE) },
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Icon(Icons.AutoMirrored.Outlined.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Guide")
+                    Icon(
+                        imageVector = Icons.Filled.AddCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(Modifier.width(StudioSpace.xs))
+                    Text(
+                        text = "নতুন ভিডিও বানান",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
 
-        // 6. Ready Story Templates Rail
+        // 2. Ready Templates with Real 2D Scene Thumbnails
         item(key = "templates_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Ready Templates", style = MaterialTheme.typography.titleLarge)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Ready Templates", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "Tap any story to open & customize",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 TextButton(
                     onClick = { onNavigate(StudioRoute.STOCK_LIBRARY) },
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
@@ -275,66 +151,28 @@ fun HomeDashboardScreen(
                     items = MotionXCatalog.stockTemplates,
                     key = { it.id }
                 ) { tpl ->
-                    Surface(
-                        modifier = Modifier
-                            .width(236.dp)
-                            .clickable { onLoadTemplate(tpl) }
-                            .testTag("template_card_${tpl.id}"),
-                        shape = MaterialTheme.shapes.large,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(StudioSpace.md),
-                            verticalArrangement = Arrangement.spacedBy(StudioSpace.xs)
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "2D CARTOON",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = tpl.aspectRatio.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = tpl.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = tpl.summary,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    TemplateThumbnailCard(
+                        template = tpl,
+                        customCharacters = customCharacters,
+                        onClick = { onLoadTemplate(tpl) }
+                    )
                 }
             }
         }
 
-        // 7. Recent Saved Projects
+        // 3. Recent Videos
         item(key = "recent_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Recent Projects", style = MaterialTheme.typography.titleLarge)
+                Text("Recent Videos", style = MaterialTheme.typography.titleLarge)
                 TextButton(
-                    onClick = { onNavigate(StudioRoute.PROJECTS) },
+                    onClick = onOpenAllVideos,
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
-                    Text("Manage (${savedProjects.size})")
+                    Text("See All (${savedProjects.size})")
                 }
             }
         }
@@ -346,148 +184,262 @@ fun HomeDashboardScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(StudioSpace.sm)
                     ) {
-                        Icon(
-                            Icons.Outlined.VideoLibrary,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            "No saved projects yet. Open a template above or start a new story to save it on your device.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.VideoLibrary,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "No videos yet",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Tap \"নতুন ভিডিও বানান\" above or pick a ready template to get started.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
         } else {
             items(
-                items = savedProjects.take(4),
+                items = savedProjects.take(5),
                 key = { it.id }
             ) { proj ->
-                StudioCard(onClick = { onOpenSavedProject(proj) }) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(proj.title, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "${proj.sceneCount} scenes · ${proj.aspectRatio.label}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "Open project",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                RecentVideoCard(
+                    project = proj,
+                    customCharacters = customCharacters,
+                    onClick = { onOpenSavedProject(proj) }
+                )
             }
         }
 
-        // 8. Footer About / Developer Credit
+        // 4. Subtle Footer Credit
         item(key = "footer_credit") {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
                     .clickable { onNavigate(StudioRoute.DEVELOPER) }
-                    .padding(vertical = StudioSpace.xs)
+                    .padding(vertical = StudioSpace.xs),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                Spacer(Modifier.height(StudioSpace.sm))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "2D Studio",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        Text(
-                            text = "Developer: Tofazzal Hossain",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Icon(
-                        Icons.Outlined.Info,
-                        contentDescription = "About developer",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = "2D Studio  ·  Developer: Tofazzal Hossain",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
 }
 
-private data class IndexTool(
-    val number: String,
-    val title: String,
-    val subtitle: String,
-    val icon: ImageVector,
-    val route: StudioRoute
-)
-
 @Composable
-private fun EngineSpotlightCard(
-    tag: String,
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    testTag: String,
-    modifier: Modifier = Modifier
+private fun TemplateThumbnailCard(
+    template: StockStoryTemplate,
+    customCharacters: List<CharacterRig>,
+    onClick: () -> Unit
 ) {
+    val thumb = rememberSceneThumbnail(
+        cacheKey = "tpl_${template.id}",
+        project = remember(template) {
+            val isBanglaRural = template.id == "bangla_rural_story"
+            ProjectDocument(
+                id = "thumb_${template.id}",
+                title = template.title,
+                aspectRatio = if (isBanglaRural) AspectRatio.RATIO_16_9 else template.aspectRatio,
+                artLook = if (isBanglaRural) ArtLook.BANGLA_FOLK else ArtLook.DEPTH,
+                subtitleEnabled = false,
+                cartoonScenes = template.scenes
+            )
+        },
+        customCharacters = customCharacters,
+        widthPx = 320,
+        heightPx = 200
+    )
+
     Surface(
-        modifier = modifier
-            .heightIn(min = 120.dp)
+        modifier = Modifier
+            .width(210.dp)
             .clickable(onClick = onClick)
-            .testTag(testTag),
+            .testTag("template_card_${template.id}"),
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
-        Column(
-            modifier = Modifier.padding(StudioSpace.md),
-            verticalArrangement = Arrangement.spacedBy(StudioSpace.xs)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(122.dp)
+                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                if (thumb != null) {
+                    Image(
+                        bitmap = thumb,
+                        contentDescription = "${template.title} preview thumbnail",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Movie,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color.Black.copy(alpha = 0.68f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(StudioSpace.xs)
+                ) {
+                    Text(
+                        text = "${template.scenes.size} scenes · ${template.aspectRatio.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = tag,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MaterialTheme.colorScheme.primary
+                    text = template.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
+                Text(
+                    text = template.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.height(StudioSpace.xs))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+        }
+    }
+}
+
+@Composable
+private fun RecentVideoCard(
+    project: ProjectDocument,
+    customCharacters: List<CharacterRig>,
+    onClick: () -> Unit
+) {
+    val thumb = rememberSceneThumbnail(
+        cacheKey = "proj_${project.id}_${project.cartoonScenes.firstOrNull()?.bgId}_${project.aspectRatio.name}",
+        project = project.copy(subtitleEnabled = false),
+        customCharacters = customCharacters,
+        widthPx = 180,
+        heightPx = 120
+    )
+
+    StudioCard(
+        onClick = onClick,
+        modifier = Modifier.testTag("recent_video_${project.id}")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(StudioSpace.sm)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(76.dp)
+                    .height(54.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                if (thumb != null) {
+                    Image(
+                        bitmap = thumb,
+                        contentDescription = "${project.title} thumbnail",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.VideoFile,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = project.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${project.sceneCount} scenes · ${project.aspectRatio.label}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                contentDescription = "Open video",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+@Composable
+private fun rememberSceneThumbnail(
+    cacheKey: String,
+    project: ProjectDocument,
+    customCharacters: List<CharacterRig>,
+    widthPx: Int,
+    heightPx: Int
+): ImageBitmap? {
+    return remember(cacheKey) {
+        if (project.cartoonScenes.isEmpty()) return@remember null
+        runCatching {
+            val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+            val canvas = AndroidCanvas(bmp)
+            MotionXRenderer.drawFrame(
+                canvas = canvas,
+                width = widthPx,
+                height = heightPx,
+                project = project,
+                timeSec = 0.8f,
+                customCharacters = customCharacters,
+                audioAmplitude = -1f,
+                debugRig = false
+            )
+            bmp.asImageBitmap()
+        }.getOrNull()
     }
 }
 
@@ -669,6 +621,9 @@ fun SettingsScreen(
     settings: StudioSettings,
     effectiveDark: Boolean,
     isCartesiaBusy: Boolean = false,
+    debugRigOverlay: Boolean = false,
+    onToggleDebugRigOverlay: () -> Unit = {},
+    onNavigate: (StudioRoute) -> Unit = {},
     onSetThemeMode: (AppThemeMode) -> Unit,
     onSetDefaultSubtitles: (Boolean) -> Unit,
     onSetDefaultVoiceover: (Boolean) -> Unit,
@@ -685,11 +640,29 @@ fun SettingsScreen(
     onOpenUrl: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    var advancedExpanded by remember { mutableStateOf(false) }
+
+    val advancedTools = remember {
+        listOf(
+            Triple("JSON to Video", Icons.Outlined.DataObject, StudioRoute.JSON_VIDEO),
+            Triple("2D Story Builder", Icons.Outlined.Movie, StudioRoute.CREATE_2D),
+            Triple("AI Prompt Builder", Icons.Outlined.AutoAwesome, StudioRoute.AI_FORM),
+            Triple("Audio to Video", Icons.Outlined.GraphicEq, StudioRoute.AUDIO_TO_VIDEO),
+            Triple("Voiceover Script", Icons.Outlined.RecordVoiceOver, StudioRoute.VOICEOVER_SCRIPT),
+            Triple("Genre & Twist Studio", Icons.Outlined.Psychology, StudioRoute.CATEGORY_STUDIO),
+            Triple("Character Designer", Icons.Outlined.Face, StudioRoute.CHARACTER_DESIGNER),
+            Triple("Stock Library", Icons.Outlined.CollectionsBookmark, StudioRoute.STOCK_LIBRARY),
+            Triple("All Features", Icons.Outlined.GridView, StudioRoute.ALL_FEATURES),
+            Triple("Step-by-Step Guide", Icons.AutoMirrored.Outlined.MenuBook, StudioRoute.GUIDE),
+            Triple("Developer & About", Icons.Outlined.Person, StudioRoute.DEVELOPER)
+        )
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = StudioSpace.md),
-        contentPadding = PaddingValues(vertical = StudioSpace.sm),
+        contentPadding = PaddingValues(top = StudioSpace.sm, bottom = StudioSpace.xxl),
         verticalArrangement = Arrangement.spacedBy(StudioSpace.md)
     ) {
         item(key = "appearance") {
@@ -697,8 +670,8 @@ fun SettingsScreen(
                 Text("Appearance & Defaults", style = MaterialTheme.typography.titleMedium)
                 val themeHint = when (settings.themeMode) {
                     AppThemeMode.SYSTEM -> "Following device theme (${if (effectiveDark) "Dark" else "Light"})"
-                    AppThemeMode.LIGHT -> "Always use light paper desk theme"
-                    AppThemeMode.DARK -> "Always use dark carbon desk theme"
+                    AppThemeMode.LIGHT -> "Always use light theme"
+                    AppThemeMode.DARK -> "Always use dark theme"
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.xs)) {
                     Text("App Theme", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
@@ -736,15 +709,15 @@ fun SettingsScreen(
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingSwitchRow(
-                    title = "Subtitles Enabled by Default",
-                    subtitle = "Display synced CC captions in preview & MP4 export",
+                    title = "Show Subtitles by Default",
+                    subtitle = "Display captions in preview and saved videos",
                     checked = settings.defaultSubtitles,
                     onCheckedChange = onSetDefaultSubtitles
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingSwitchRow(
-                    title = "Voiceover Enabled by Default",
-                    subtitle = "Speak scenes with emotion & slower storytelling pace",
+                    title = "Enable Voiceover by Default",
+                    subtitle = "Speak lines automatically with natural pacing",
                     checked = settings.defaultVoiceover,
                     onCheckedChange = onSetDefaultVoiceover
                 )
@@ -753,9 +726,9 @@ fun SettingsScreen(
 
         item(key = "pace") {
             StudioCard {
-                Text("Default Voiceover Pace", style = MaterialTheme.typography.titleMedium)
+                Text("Default Voice Speed", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Speed: ${String.format("%.2fx", settings.defaultVoiceoverSpeed)}  ·  Lower = slower, deeper emotion",
+                    "Speed: ${String.format("%.2fx", settings.defaultVoiceoverSpeed)}  ·  Lower is slower and calmer",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -769,41 +742,156 @@ fun SettingsScreen(
 
         item(key = "ratio") {
             StudioCard {
-                Text("Default Aspect Ratio", style = MaterialTheme.typography.titleMedium)
+                Text("Default Video Size", style = MaterialTheme.typography.titleMedium)
                 RatioSelectorRow(selected = settings.defaultRatio, onSelect = onSetDefaultRatio)
             }
         }
 
-        item(key = "cartesia_ai") {
-            CartesiaSettingsCard(
+        item(key = "cartesia_simple") {
+            CartesiaSimpleCard(
                 settings = settings,
                 isBusy = isCartesiaBusy,
                 onSetEnabled = onSetCartesiaEnabled,
                 onSetApiKey = onSetCartesiaApiKey,
-                onSetBaseUrl = onSetCartesiaBaseUrl,
-                onSetModelId = onSetCartesiaModelId,
-                onSetApiVersion = onSetCartesiaApiVersion,
-                onSetVoiceId = onSetCartesiaVoiceId,
                 onAutoFetchVoices = onAutoFetchCartesiaVoices,
-                onPreviewVoice = onPreviewCartesiaVoice,
                 onOpenUrl = onOpenUrl
             )
+        }
+
+        item(key = "advanced_section") {
+            StudioCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable { advancedExpanded = !advancedExpanded }
+                        .testTag("settings_advanced_toggle"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(StudioSpace.sm)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Tune,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Advanced", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "More tools, voice IDs & developer options",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = if (advancedExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = if (advancedExpanded) "Collapse advanced settings" else "Expand advanced settings",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = advancedExpanded,
+                    enter = expandVertically(),
+                    exit = shrinkVertically()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(top = StudioSpace.sm),
+                        verticalArrangement = Arrangement.spacedBy(StudioSpace.md)
+                    ) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                        // More Studio Tools (all existing routes preserved)
+                        Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                            Text(
+                                text = "MORE TOOLS",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(bottom = StudioSpace.xs)
+                            )
+                            advancedTools.forEachIndexed { idx, (label, icon, route) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 50.dp)
+                                        .clickable { onNavigate(route) }
+                                        .testTag("settings_adv_${route.name.lowercase()}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(StudioSpace.sm)
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                if (idx < advancedTools.lastIndex) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                        // Rig Debug Overlay
+                        Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.xs)) {
+                            Text(
+                                text = "ANIMATION DEBUG",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            SettingSwitchRow(
+                                title = "Rig Debug Overlay",
+                                subtitle = "Show skeletal bones, joints, IK targets & ground line in preview",
+                                checked = debugRigOverlay,
+                                onCheckedChange = { onToggleDebugRigOverlay() },
+                                switchTestTag = "settings_rig_debug_switch"
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                        // Technical Cartesia Settings (Endpoint, Model, API Version, Voice IDs)
+                        CartesiaAdvancedFields(
+                            settings = settings,
+                            isBusy = isCartesiaBusy,
+                            onSetBaseUrl = onSetCartesiaBaseUrl,
+                            onSetModelId = onSetCartesiaModelId,
+                            onSetApiVersion = onSetCartesiaApiVersion,
+                            onSetVoiceId = onSetCartesiaVoiceId,
+                            onPreviewVoice = onPreviewCartesiaVoice
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun CartesiaSettingsCard(
+private fun CartesiaSimpleCard(
     settings: StudioSettings,
     isBusy: Boolean,
     onSetEnabled: (Boolean) -> Unit,
     onSetApiKey: (String) -> Unit,
-    onSetBaseUrl: (String) -> Unit,
-    onSetModelId: (String) -> Unit,
-    onSetApiVersion: (String) -> Unit,
-    onSetVoiceId: (CartesiaVoiceCategory, String) -> Unit,
     onAutoFetchVoices: () -> Unit,
-    onPreviewVoice: (CartesiaVoiceCategory) -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
     var apiKeyVisible by remember { mutableStateOf(false) }
@@ -815,12 +903,12 @@ private fun CartesiaSettingsCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
+                Text("AI Voices (Cartesia)", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "CARTESIA AI VOICE ENGINE",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MaterialTheme.colorScheme.primary
+                    "Natural character voices for every scene",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text("Multi-Character AI Voices", style = MaterialTheme.typography.titleMedium)
             }
             Text(
                 if (settings.isCartesiaReady) "READY" else "SETUP",
@@ -830,36 +918,17 @@ private fun CartesiaSettingsCard(
         }
 
         SettingSwitchRow(
-            title = "Use Cartesia AI for Voiceover",
-            subtitle = "Auto-assigns Boy, Girl, Young, Old & Ghost voices per scene",
+            title = "Use AI Character Voices",
+            subtitle = "Matches Boy, Girl, Young, Old & Ghost voices automatically",
             checked = settings.cartesiaEnabled,
             onCheckedChange = onSetEnabled
         )
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        OutlinedTextField(
-            value = settings.cartesiaBaseUrl,
-            onValueChange = onSetBaseUrl,
-            label = { Text("Cartesia TTS Endpoint URL") },
-            placeholder = { Text(CartesiaDefaults.ENDPOINT_URL) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("cartesia_url_input")
-        )
-        TextButton(
-            onClick = { onOpenUrl(CartesiaDefaults.CONSOLE_URL) },
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-        ) {
-            Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(StudioSpace.xs))
-            Text("Open Cartesia Console (play.cartesia.ai)")
-        }
-
         OutlinedTextField(
             value = settings.cartesiaApiKey,
             onValueChange = onSetApiKey,
-            label = { Text("Your Cartesia API Key (X-API-Key)") },
-            placeholder = { Text("Enter your own sk_car_... key") },
+            label = { Text("API Key") },
+            placeholder = { Text("sk_car_...") },
             singleLine = true,
             visualTransformation = if (apiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
@@ -870,7 +939,71 @@ private fun CartesiaSettingsCard(
                     )
                 }
             },
-            modifier = Modifier.fillMaxWidth().testTag("cartesia_api_key_input")
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("cartesia_api_key_input")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(StudioSpace.xs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = onAutoFetchVoices,
+                enabled = !isBusy && settings.cartesiaApiKey.isNotBlank(),
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("cartesia_autofetch_btn")
+            ) {
+                if (isBusy) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(StudioSpace.xs))
+                Text("Auto-Fetch Voices", maxLines = 1)
+            }
+            TextButton(
+                onClick = { onOpenUrl(CartesiaDefaults.CONSOLE_URL) },
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
+                Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Get Key")
+            }
+        }
+    }
+}
+
+@Composable
+private fun CartesiaAdvancedFields(
+    settings: StudioSettings,
+    isBusy: Boolean,
+    onSetBaseUrl: (String) -> Unit,
+    onSetModelId: (String) -> Unit,
+    onSetApiVersion: (String) -> Unit,
+    onSetVoiceId: (CartesiaVoiceCategory, String) -> Unit,
+    onPreviewVoice: (CartesiaVoiceCategory) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.sm)) {
+        Text(
+            text = "CARTESIA ENGINE & VOICE IDS",
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+            color = MaterialTheme.colorScheme.primary
+        )
+
+        OutlinedTextField(
+            value = settings.cartesiaBaseUrl,
+            onValueChange = onSetBaseUrl,
+            label = { Text("Endpoint URL") },
+            placeholder = { Text(CartesiaDefaults.ENDPOINT_URL) },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("cartesia_url_input")
         )
 
         Row(
@@ -893,26 +1026,7 @@ private fun CartesiaSettingsCard(
             )
         }
 
-        OutlinedButton(
-            onClick = onAutoFetchVoices,
-            enabled = !isBusy && settings.cartesiaApiKey.isNotBlank(),
-            shape = MaterialTheme.shapes.small,
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .testTag("cartesia_autofetch_btn")
-        ) {
-            if (isBusy) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-            } else {
-                Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-            }
-            Spacer(Modifier.width(StudioSpace.xs))
-            Text("Auto-Fetch & Assign 5 Voices")
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Text("Auto-Attached Character Voice IDs", style = MaterialTheme.typography.titleSmall)
+        Text("Character Voice IDs", style = MaterialTheme.typography.titleSmall)
 
         CartesiaVoiceCategory.entries.forEach { cat ->
             val currentVal = when (cat) {
@@ -932,12 +1046,16 @@ private fun CartesiaSettingsCard(
                     onValueChange = { onSetVoiceId(cat, it) },
                     label = { Text("${cat.label} — ${cat.hint}") },
                     singleLine = true,
-                    modifier = Modifier.weight(1f).testTag("cartesia_voice_${cat.id}")
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("cartesia_voice_${cat.id}")
                 )
                 IconButton(
                     onClick = { onPreviewVoice(cat) },
                     enabled = !isBusy && settings.cartesiaApiKey.isNotBlank(),
-                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("cartesia_test_${cat.id}")
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("cartesia_test_${cat.id}")
                 ) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = "Test ${cat.label} voice")
                 }
@@ -951,7 +1069,8 @@ private fun SettingSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    switchTestTag: String? = null
 ) {
     Row(
         modifier = Modifier
@@ -964,7 +1083,11 @@ private fun SettingSwitchRow(
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = if (switchTestTag != null) Modifier.testTag(switchTestTag) else Modifier
+        )
     }
 }
 

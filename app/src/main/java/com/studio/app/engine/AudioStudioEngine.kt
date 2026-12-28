@@ -16,9 +16,12 @@ import android.speech.tts.UtteranceProgressListener
 import com.studio.app.data.MotionXCatalog
 import com.studio.app.data.local.StudioSettings
 import com.studio.app.model.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -28,6 +31,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.floor
@@ -40,15 +44,31 @@ import kotlin.math.sqrt
  * Unified Voice & Audio Engine for 2D Studio.
  * Handles:
  * - Microphone WAV recording (whole project or per-scene)
- * - Importing MP3/WAV/M4A/AAC/OGG audio files to 44.1kHz PCM WAV
+ * - Importing MP3/WAV/M4A/AAC/OGG audio files to 48kHz mono PCM WAV
  * - Waveform analysis + silence segmentation + F0 pitch speaker clustering (Audio-to-Video)
  * - Voice DSP (Normalize, Noise Gate, Trim Silence, Pitch & Speed resampling)
- * - Emotion-paced Slower Voiceover TTS playback & WAV synthesis for MP4 export
+ * - Per-VoicePart cached synthesis (Cartesia AI or device TTS) -> MasterTimeline (48kHz mono)
  */
+interface VoicePartSynthesizer {
+    suspend fun synthesize(part: VoicePart): Result<ShortArray>
+}
+
+data class SynthesizedVoiceoverResult(
+    val wavFile: File,
+    val updatedProject: ProjectDocument,
+    val timeline: MasterTimeline,
+    val statusNote: String?,
+    val syncLog: String,
+    val voiceParts: List<VoicePart> = emptyList(),
+    val failedParts: List<VoicePart> = emptyList(),
+    val cachedPartCount: Int = 0,
+    val synthesizedPartCount: Int = 0
+)
+
 class AudioStudioEngine(private val context: Context) {
 
     companion object {
-        const val SAMPLE_RATE = 44100
+        const val SAMPLE_RATE = TimelineSyncEngine.SAMPLE_RATE
     }
 
     private var tts: TextToSpeech? = null
@@ -63,6 +83,8 @@ class AudioStudioEngine(private val context: Context) {
     private var audioRecord: AudioRecord? = null
     @Volatile
     private var isRecording = false
+    @Volatile
+    private var recordingThread: Thread? = null
 
     fun isBanglaTtsAvailable(): Boolean = banglaLocale != null
 
@@ -150,99 +172,138 @@ class AudioStudioEngine(private val context: Context) {
     }
 
     /**
-     * Synthesizes a complete, emotion-paced voiceover WAV track for the entire project.
-     * Uses Cartesia AI multi-character voices (Boy/Girl/Young/Old/Ghost) when enabled and
-     * the user's API key is configured, otherwise falls back cleanly to Android TextToSpeech.
+     * Synthesizes ordered [VoicePart]s BEFORE rendering video:
+     * 1. Builds clause-level [VoicePart] list via [TimelineSyncEngine.buildVoicePartList].
+     * 2. Reuses cached 48 kHz mono WAVs for unchanged parts whose `cacheKey` matches.
+     * 3. Synthesizes only missing/stale/failed parts via Cartesia AI (or Android TTS fallback),
+     *    trims leading/trailing silence, resamples to 48,000 Hz mono, and measures exact sampleCount.
+     * 4. Builds the sample-exact [MasterTimeline] via [TimelineSyncEngine.buildMasterTimeline]
+     *    (zero truncation, zero speed warping — scenes grow to fit audio + 150 ms tail).
+     * 5. Streams the master WAV at exact [PartTimelineSpan.startSample] offsets and logs drift.
+     * 6. Tracks failed parts explicitly with their line text and error message (never silently drops).
      */
-    suspend fun synthesizeProjectVoiceoverWav(
+    suspend fun synthesizeProjectVoicePartsMaster(
         project: ProjectDocument,
         cartesiaSettings: StudioSettings? = null,
         customCharacters: List<CharacterRig> = emptyList(),
+        fps: Int = 30,
+        onlyPartIds: Set<String>? = null,
+        customSynthesizer: VoicePartSynthesizer? = null,
+        partsCacheDir: File? = null,
+        outputWavFile: File? = null,
         onProgress: (Float) -> Unit = {},
         onStatus: (String) -> Unit = {}
-    ): File? = withContext(Dispatchers.IO) {
-        val useCartesia = cartesiaSettings?.isCartesiaReady == true
-        data class LineJob(
-            val text: String,
-            val speaker: String,
-            val emotion: CharacterEmotion,
-            val durSec: Float,
-            val rig: CharacterRig?
+    ): SynthesizedVoiceoverResult? = withContext(Dispatchers.IO) {
+        val settingsObj = cartesiaSettings ?: StudioSettings()
+        val useCartesia = settingsObj.isCartesiaReady && customSynthesizer == null
+        val plannedParts = TimelineSyncEngine.buildVoicePartList(
+            project = project,
+            settings = settingsObj,
+            customCharacters = customCharacters
         )
+        if (project.cartoonScenes.isEmpty()) return@withContext null
 
-        val charMap = (customCharacters + MotionXCatalog.characters).associateBy { it.id }
-        val items: List<LineJob> = project.cartoonScenes.map { sc ->
-            val emo = if (sc.emotion == CharacterEmotion.NORMAL) {
-                StoryAndJsonEngine.detectEmotionExtreme(sc.spokenLine, sc.speaker)
-            } else sc.emotion
-            val speakerActor = sc.actors.firstOrNull {
-                it.name.equals(sc.speaker, ignoreCase = true) ||
-                    it.id.equals(sc.speaker, ignoreCase = true)
-            } ?: sc.actors.firstOrNull()
-            val rig = speakerActor?.let {
-                charMap[it.id] ?: MotionXCatalog.characters.firstOrNull { c ->
-                    c.name.equals(it.name, ignoreCase = true)
-                }
-            }
-            LineJob(StoryAndJsonEngine.cleanSpokenLine(sc.spokenLine), sc.speaker, emo, sc.durationSec, rig)
-        }
-        if (items.isEmpty()) return@withContext null
-
-        if (!useCartesia && !ttsReady) {
-            val ready = suspendCancellableCoroutine<Boolean> { cont ->
-                initTts { ok -> if (cont.isActive) cont.resume(ok) }
-            }
-            if (!ready) return@withContext null
-        }
-
+        val cacheDir = (partsCacheDir ?: File(context.filesDir, "audio/parts")).apply { mkdirs() }
         val outDir = File(context.filesDir, "audio").apply { mkdirs() }
-        val totalSamples = (project.totalDurationSec * SAMPLE_RATE).roundToInt().coerceAtLeast(SAMPLE_RATE)
-        val mixBuffer = ShortArray(totalSamples)
-        var cursorSec = 0f
+        val outFile = outputWavFile ?: File(outDir, "voiceover_${project.id.take(8)}.wav")
+
+        val resolvedParts = ArrayList<VoicePart>(plannedParts.size)
+        val partPcmMap = LinkedHashMap<String, ShortArray>(plannedParts.size)
+        var cachedHits = 0
+        var synthHits = 0
         var cartesiaHits = 0
         var lastError: String? = null
 
-        for ((index, item) in items.withIndex()) {
-            if (item.text.isNotBlank()) {
-                val cleanWords = item.text.split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
-                val wps = if (StoryAndJsonEngine.containsBanglaScript(item.text)) 2.15f else 2.55f
-                val estBaseSec = cleanWords / wps
-                val fitFactor = (estBaseSec / (item.durSec * 0.88f).coerceAtLeast(0.6f)).coerceIn(0.68f, 1.32f)
-                val emotionRate = project.voiceoverSpeed * item.emotion.speechRateFactor * project.voiceTonePreset.speedMultiplier
-                val finalRate = (emotionRate * 0.45f + fitFactor * 0.55f).coerceIn(0.55f, 1.38f)
-                val finalPitch = (project.voicePitch * item.emotion.pitchFactor * project.voiceTonePreset.pitchMultiplier).coerceIn(0.60f, 1.50f)
+        val needsDefaultTts = customSynthesizer == null && !useCartesia && plannedParts.isNotEmpty()
+        if (needsDefaultTts && !ttsReady) {
+            val ready = suspendCancellableCoroutine<Boolean> { cont ->
+                initTts { ok -> if (cont.isActive) cont.resume(ok) }
+            }
+            if (!ready && plannedParts.any { p ->
+                    val f = File(cacheDir, "${p.cacheKey}.wav")
+                    !f.exists() || f.length() <= 44L
+                }) {
+                onStatus("Device TTS engine is unavailable")
+                return@withContext null
+            }
+        }
 
-                var pcm: ShortArray? = null
-                if (useCartesia && cartesiaSettings != null) {
-                    val cat = CartesiaTtsEngine.detectVoiceCategory(
-                        speaker = item.speaker,
-                        rig = item.rig,
-                        emotion = item.emotion,
-                        text = item.text
+        val totalCount = plannedParts.size.coerceAtLeast(1)
+        for ((index, part) in plannedParts.withIndex()) {
+            coroutineContext.ensureActive()
+            val forceRetry = onlyPartIds != null && part.id in onlyPartIds
+            val skipSynth = onlyPartIds != null && part.id !in onlyPartIds
+            val cachedFile = File(cacheDir, "${part.cacheKey}.wav")
+
+            // 1. Check per-part disk cache keyed by cacheKey
+            var loadedPcm: ShortArray? = null
+            if (!forceRetry && cachedFile.exists() && cachedFile.length() > 44L) {
+                val decoded = readWavAsCanonicalMono(cachedFile, SAMPLE_RATE)
+                if (decoded.isNotEmpty()) {
+                    loadedPcm = decoded
+                    cachedHits++
+                    resolvedParts.add(
+                        part.copy(
+                            wavPath = cachedFile.absolutePath,
+                            sampleCount = decoded.size,
+                            durationSec = decoded.size.toFloat() / SAMPLE_RATE.toFloat(),
+                            status = VoicePartStatus.READY,
+                            error = null
+                        )
                     )
+                    partPcmMap[part.id] = decoded
+                    onProgress((index + 1).toFloat() / totalCount.toFloat())
+                    continue
+                }
+            }
+
+            if (skipSynth) {
+                // Keep existing part status untouched when retrying a single failed line
+                resolvedParts.add(part)
+                onProgress((index + 1).toFloat() / totalCount.toFloat())
+                continue
+            }
+
+            // 2. Synthesize fresh audio for this VoicePart
+            val synthLabel = "Synthesizing line ${index + 1}/${plannedParts.size}: ${part.speaker}"
+            onStatus(synthLabel)
+
+            var partError: String? = null
+            if (customSynthesizer != null) {
+                val customRes = customSynthesizer.synthesize(part)
+                customRes.onSuccess { pcm ->
+                    loadedPcm = pcm
+                }.onFailure { err ->
+                    partError = err.message ?: "Synthesis failed"
+                }
+            } else {
+                if (useCartesia) {
                     val res = CartesiaTtsEngine.synthesizeLineWavBytes(
-                        settings = cartesiaSettings,
-                        transcript = item.text,
-                        category = cat,
-                        speed = finalRate.coerceIn(0.65f, 1.35f),
+                        settings = settingsObj,
+                        transcript = part.text,
+                        category = part.voiceCategory,
+                        speed = part.speed.coerceIn(0.65f, 1.35f),
                         volume = 1.05f
                     )
                     if (res.wavBytes != null) {
                         var decoded = CartesiaTtsEngine.decodeWavBytesToMonoPcm(res.wavBytes)
-                        if (cat == CartesiaVoiceCategory.GHOST) {
+                        if (part.voiceCategory == CartesiaVoiceCategory.GHOST) {
                             decoded = CartesiaTtsEngine.applyGhostEffect(decoded, SAMPLE_RATE)
                         }
                         if (decoded.isNotEmpty()) {
-                            pcm = decoded
+                            loadedPcm = decoded
                             cartesiaHits++
+                        } else {
+                            partError = "Cartesia returned empty audio"
                         }
                     } else if (res.error != null) {
-                        lastError = res.error
+                        partError = res.error
                     }
                 }
 
-                // Fallback to device TTS if Cartesia disabled or a single line failed
-                if (pcm == null) {
+                // Fallback to device TTS only when Cartesia is not active or failed on this line
+                if (loadedPcm == null) {
+                    coroutineContext.ensureActive()
                     if (!ttsReady) {
                         suspendCancellableCoroutine<Boolean> { cont ->
                             initTts { ok -> if (cont.isActive) cont.resume(ok) }
@@ -250,51 +311,169 @@ class AudioStudioEngine(private val context: Context) {
                     }
                     val engine = tts
                     if (engine != null && ttsReady) {
-                        val tempWav = File(context.cacheDir, "tts_seg_${index}_${System.nanoTime()}.wav")
-                        selectTtsLanguageForText(engine, item.text)
-                        engine.setSpeechRate(finalRate)
-                        engine.setPitch(finalPitch)
-                        val ok = synthesizeSingleToFile(item.text, tempWav, "seg_$index")
-                        if (ok && tempWav.exists() && tempWav.length() > 44) {
-                            val cat = CartesiaTtsEngine.detectVoiceCategory(item.speaker, item.rig, item.emotion, item.text)
-                            var decoded = readWavAs44100Mono(tempWav)
-                            if (cat == CartesiaVoiceCategory.GHOST) {
-                                decoded = CartesiaTtsEngine.applyGhostEffect(decoded, SAMPLE_RATE)
+                        val tempWav = File(context.cacheDir, "tts_part_${index}_${System.nanoTime()}.wav")
+                        try {
+                            selectTtsLanguageForText(engine, part.text)
+                            engine.setSpeechRate(part.speed.coerceIn(0.55f, 1.45f))
+                            engine.setPitch(part.pitch.coerceIn(0.65f, 1.45f))
+                            val ok = synthesizeSingleToFile(part.text, tempWav, "part_$index")
+                            if (ok && tempWav.exists() && tempWav.length() > 44L) {
+                                var decoded = readWavAsCanonicalMono(tempWav, SAMPLE_RATE)
+                                if (part.voiceCategory == CartesiaVoiceCategory.GHOST) {
+                                    decoded = CartesiaTtsEngine.applyGhostEffect(decoded, SAMPLE_RATE)
+                                }
+                                if (decoded.isNotEmpty()) {
+                                    loadedPcm = decoded
+                                    partError = null
+                                } else if (partError == null) {
+                                    partError = "Device TTS produced empty audio"
+                                }
+                            } else if (partError == null) {
+                                partError = "Device TTS synthesis failed"
                             }
-                            pcm = decoded
+                        } finally {
+                            runCatching { tempWav.delete() }
                         }
-                        tempWav.delete()
-                    }
-                }
-
-                if (pcm != null && pcm.isNotEmpty()) {
-                    val startSample = (cursorSec * SAMPLE_RATE).roundToInt().coerceIn(0, totalSamples - 1)
-                    val maxWritable = (item.durSec * SAMPLE_RATE).roundToInt().coerceAtMost(totalSamples - startSample)
-                    val count = min(pcm.size, maxWritable)
-                    val clipped = pcm.size > maxWritable
-                    val fadeLen = min(count, (0.02f * SAMPLE_RATE).roundToInt())
-                    for (s in 0 until count) {
-                        val gain = if (clipped && s >= count - fadeLen && fadeLen > 0) {
-                            (count - s).toFloat() / fadeLen.toFloat()
-                        } else 1f
-                        mixBuffer[startSample + s] = (pcm[s] * gain).roundToInt().toShort()
+                    } else if (partError == null) {
+                        partError = "TTS engine unavailable"
                     }
                 }
             }
-            cursorSec += item.durSec
-            onProgress((index + 1).toFloat() / items.size.toFloat())
+
+            val finalRaw = loadedPcm
+            if (finalRaw != null && finalRaw.isNotEmpty()) {
+                val trimmed = TimelineSyncEngine.trimLeadingAndTrailingSilence(
+                    pcm = finalRaw,
+                    sampleRate = SAMPLE_RATE,
+                    threshold = 240,
+                    keepLeadMs = 8,
+                    keepTailMs = 20
+                )
+                val cleanPcm = if (trimmed.isNotEmpty()) trimmed else finalRaw
+                writePcm16Wav(cachedFile, cleanPcm, SAMPLE_RATE)
+                synthHits++
+                partPcmMap[part.id] = cleanPcm
+                resolvedParts.add(
+                    part.copy(
+                        wavPath = cachedFile.absolutePath,
+                        sampleCount = cleanPcm.size,
+                        durationSec = cleanPcm.size.toFloat() / SAMPLE_RATE.toFloat(),
+                        status = VoicePartStatus.READY,
+                        error = null
+                    )
+                )
+            } else {
+                val errMsg = partError ?: "No audio generated"
+                lastError = errMsg
+                resolvedParts.add(
+                    part.copy(
+                        wavPath = null,
+                        sampleCount = 0,
+                        durationSec = 0f,
+                        status = VoicePartStatus.FAILED,
+                        error = errMsg
+                    )
+                )
+            }
+            onProgress((index + 1).toFloat() / totalCount.toFloat())
         }
 
-        if (useCartesia && cartesiaHits == 0 && lastError != null) {
-            onStatus("Cartesia fallback to device TTS ($lastError)")
-        } else if (useCartesia && cartesiaHits > 0) {
-            onStatus("Cartesia AI voiceover ready ($cartesiaHits lines)")
-        }
+        coroutineContext.ensureActive()
 
-        val outFile = File(outDir, "voiceover_${project.id.take(8)}.wav")
-        writePcm16Wav(outFile, mixBuffer, SAMPLE_RATE)
-        outFile
+        val failedParts = resolvedParts.filter { it.status == VoicePartStatus.FAILED }
+        val (timeline, updatedScenes) = TimelineSyncEngine.buildMasterTimeline(
+            scenes = project.cartoonScenes,
+            voiceParts = resolvedParts,
+            sampleRate = SAMPLE_RATE
+        )
+
+        writeMasterVoicePartsWavStreaming(
+            file = outFile,
+            partPcmMap = partPcmMap,
+            timeline = timeline,
+            sampleRate = SAMPLE_RATE
+        )
+
+        val partSyncLog = TimelineSyncEngine.logPartDriftReport("VoicePartsMaster", timeline, fps)
+        val sceneSyncLog = TimelineSyncEngine.logSceneSyncReport("VoiceMaster", timeline, fps)
+        val syncLog = "$partSyncLog\n$sceneSyncLog"
+
+        val label = when {
+            useCartesia && cartesiaHits > 0 -> "Cartesia AI Multi-Voice"
+            customSynthesizer != null -> "Master Audio (48 kHz)"
+            else -> "Emotion Voiceover (48 kHz)"
+        }
+        val allReady = failedParts.isEmpty()
+        val statusNote = when {
+            failedParts.isNotEmpty() ->
+                "${failedParts.size} line(s) failed — tap Retry (${failedParts.first().speaker}: ${failedParts.first().error ?: lastError ?: "error"})"
+            cachedHits > 0 && synthHits == 0 ->
+                "Master audio ready ($cachedHits cached parts, 48 kHz)"
+            useCartesia && cartesiaHits > 0 ->
+                "Synced $cartesiaHits AI voice lines ($cachedHits cached, 48 kHz)"
+            else ->
+                "Synced ${resolvedParts.size} voice parts ($cachedHits cached, 48 kHz)"
+        }
+        onStatus(statusNote)
+
+        val updatedProject = project.copy(
+            cartoonScenes = updatedScenes,
+            voiceParts = resolvedParts,
+            timeline = if (allReady || timeline.isAudioMaster) timeline else null,
+            audioPath = if (allReady && outFile.exists() && timeline.totalSamples > 0L) outFile.absolutePath else null,
+            audioName = if (allReady) label else null,
+            audioOffsetSec = 0f
+        )
+
+        SynthesizedVoiceoverResult(
+            wavFile = outFile,
+            updatedProject = updatedProject,
+            timeline = timeline,
+            statusNote = statusNote,
+            syncLog = syncLog,
+            voiceParts = resolvedParts,
+            failedParts = failedParts,
+            cachedPartCount = cachedHits,
+            synthesizedPartCount = synthHits
+        )
     }
+
+    /**
+     * Backward-compatible wrapper routing straight through [synthesizeProjectVoicePartsMaster].
+     */
+    suspend fun synthesizeProjectVoiceoverMaster(
+        project: ProjectDocument,
+        cartesiaSettings: StudioSettings? = null,
+        customCharacters: List<CharacterRig> = emptyList(),
+        fps: Int = 30,
+        onProgress: (Float) -> Unit = {},
+        onStatus: (String) -> Unit = {}
+    ): SynthesizedVoiceoverResult? = synthesizeProjectVoicePartsMaster(
+        project = project,
+        cartesiaSettings = cartesiaSettings,
+        customCharacters = customCharacters,
+        fps = fps,
+        onProgress = onProgress,
+        onStatus = onStatus
+    )
+
+    /**
+     * Legacy convenience wrapper returning only the synthesized WAV file.
+     * Prefer [synthesizeProjectVoiceoverMaster] so scene durations lock to the master audio timeline.
+     */
+    suspend fun synthesizeProjectVoiceoverWav(
+        project: ProjectDocument,
+        cartesiaSettings: StudioSettings? = null,
+        customCharacters: List<CharacterRig> = emptyList(),
+        onProgress: (Float) -> Unit = {},
+        onStatus: (String) -> Unit = {}
+    ): File? = synthesizeProjectVoiceoverMaster(
+        project = project,
+        cartesiaSettings = cartesiaSettings,
+        customCharacters = customCharacters,
+        onProgress = onProgress,
+        onStatus = onStatus
+    )?.wavFile
 
     /**
      * Synthesizes raw multi-line Bangla/English voiceover text with per-line auto voice category
@@ -320,8 +499,9 @@ class AudioStudioEngine(private val context: Context) {
 
         val pcmSegments = mutableListOf<ShortArray>()
         report.lines.forEachIndexed { idx, line ->
-            val finalRate = (baseSpeed * line.emotion.speechRateFactor * preset.speedMultiplier).coerceIn(0.48f, 1.45f)
-            val finalPitch = (basePitch * line.emotion.pitchFactor * preset.pitchMultiplier).coerceIn(0.60f, 1.50f)
+            coroutineContext.ensureActive()
+            val finalRate = (baseSpeed * line.emotion.speechRateFactor * preset.speedMultiplier).coerceIn(0.55f, 1.45f)
+            val finalPitch = (basePitch * line.emotion.pitchFactor * preset.pitchMultiplier).coerceIn(0.65f, 1.45f)
             val cat = CartesiaTtsEngine.detectVoiceCategory(
                 speaker = line.speaker,
                 emotion = line.emotion,
@@ -347,6 +527,7 @@ class AudioStudioEngine(private val context: Context) {
             }
 
             if (pcm == null) {
+                coroutineContext.ensureActive()
                 if (!ttsReady) {
                     suspendCancellableCoroutine<Boolean> { cont ->
                         initTts { ok -> if (cont.isActive) cont.resume(ok) }
@@ -355,39 +536,38 @@ class AudioStudioEngine(private val context: Context) {
                 val engine = tts
                 if (engine != null && ttsReady) {
                     val tempWav = File(context.cacheDir, "tts_custom_${idx}_${System.nanoTime()}.wav")
-                    selectTtsLanguageForText(engine, line.spokenText)
-                    engine.setSpeechRate(finalRate)
-                    engine.setPitch(finalPitch)
-                    val ok = synthesizeSingleToFile(line.spokenText, tempWav, "custom_$idx")
-                    if (ok && tempWav.exists() && tempWav.length() > 44) {
-                        var decoded = readWavAs44100Mono(tempWav)
-                        if (cat == CartesiaVoiceCategory.GHOST) {
-                            decoded = CartesiaTtsEngine.applyGhostEffect(decoded, SAMPLE_RATE)
+                    try {
+                        selectTtsLanguageForText(engine, line.spokenText)
+                        engine.setSpeechRate(finalRate)
+                        engine.setPitch(finalPitch)
+                        val ok = synthesizeSingleToFile(line.spokenText, tempWav, "custom_$idx")
+                        if (ok && tempWav.exists() && tempWav.length() > 44) {
+                            var decoded = readWavAsCanonicalMono(tempWav)
+                            if (cat == CartesiaVoiceCategory.GHOST) {
+                                decoded = CartesiaTtsEngine.applyGhostEffect(decoded, SAMPLE_RATE)
+                            }
+                            pcm = decoded
                         }
-                        pcm = decoded
+                    } finally {
+                        runCatching { tempWav.delete() }
                     }
-                    tempWav.delete()
                 }
             }
 
             if (pcm != null && pcm.isNotEmpty()) {
-                pcmSegments.add(pcm)
+                val trimmed = TimelineSyncEngine.trimLeadingAndTrailingSilence(pcm, SAMPLE_RATE, threshold = 240, keepLeadMs = 8, keepTailMs = 20)
+                val clean = if (trimmed.isNotEmpty()) trimmed else pcm
+                pcmSegments.add(clean)
                 val gapSamples = ((line.emotion.pauseAfterMs / 1000f) * SAMPLE_RATE).roundToInt()
-                pcmSegments.add(ShortArray(gapSamples))
+                if (gapSamples > 0) pcmSegments.add(ShortArray(gapSamples))
             }
             onProgress((idx + 1).toFloat() / report.lines.size.toFloat())
         }
-        val total = pcmSegments.sumOf { it.size }
-        if (total <= 0) return@withContext null
-        val merged = ShortArray(total)
-        var offset = 0
-        for (seg in pcmSegments) {
-            seg.copyInto(merged, offset)
-            offset += seg.size
-        }
+        val total = pcmSegments.sumOf { it.size.toLong() }
+        if (total <= 0L) return@withContext null
         val outDir = File(context.filesDir, "audio").apply { mkdirs() }
         val outFile = File(outDir, "voiceover_custom_${System.currentTimeMillis()}.wav")
-        writePcm16Wav(outFile, merged, SAMPLE_RATE)
+        writeSegmentsPcm16WavStreaming(outFile, pcmSegments, total, SAMPLE_RATE)
         outFile
     }
 
@@ -433,6 +613,10 @@ class AudioStudioEngine(private val context: Context) {
                     if (id == utteranceId && cont.isActive) cont.resume(false)
                 }
             })
+            cont.invokeOnCancellation {
+                runCatching { engine.stop() }
+                runCatching { if (file.exists()) file.delete() }
+            }
             val res = engine.synthesizeToFile(text, null, file, utteranceId)
             if (res != TextToSpeech.SUCCESS && cont.isActive) {
                 cont.resume(false)
@@ -440,7 +624,7 @@ class AudioStudioEngine(private val context: Context) {
         }
 
     // -------------------------------------------------------------------------
-    // MICROPHONE RECORDING (16-bit PCM WAV 44.1kHz Mono)
+    // MICROPHONE RECORDING (16-bit PCM WAV 48kHz Mono)
     // -------------------------------------------------------------------------
 
     fun startRecordingWav(outputFile: File): Boolean {
@@ -472,12 +656,13 @@ class AudioStudioEngine(private val context: Context) {
         isRecording = true
         outputFile.parentFile?.mkdirs()
 
-        Thread {
-            val fos = FileOutputStream(outputFile)
-            fos.write(ByteArray(44))
-            val buf = ByteArray(minBuf)
+        val t = Thread({
+            var fos: FileOutputStream? = null
             var totalBytes = 0L
             try {
+                fos = FileOutputStream(outputFile)
+                fos.write(ByteArray(44))
+                val buf = ByteArray(minBuf)
                 record.startRecording()
                 while (isRecording) {
                     val read = record.read(buf, 0, buf.size)
@@ -490,17 +675,25 @@ class AudioStudioEngine(private val context: Context) {
             } finally {
                 runCatching { record.stop() }
                 runCatching { record.release() }
-                fos.close()
-                if (totalBytes > 0) {
-                    patchWavHeader(outputFile, totalBytes, SAMPLE_RATE, 1)
+                runCatching { fos?.flush(); fos?.close() }
+                if (audioRecord === record) audioRecord = null
+                if (totalBytes > 0L) {
+                    runCatching { patchWavHeader(outputFile, totalBytes, SAMPLE_RATE, 1) }
                 }
             }
-        }.start()
+        }, "2DStudioAudioRecord")
+        recordingThread = t
+        t.start()
         return true
     }
 
     fun stopRecording() {
         isRecording = false
+        val t = recordingThread
+        recordingThread = null
+        if (t != null && t !== Thread.currentThread()) {
+            runCatching { t.join(1200L) }
+        }
     }
 
     private fun stopRecordingCleanup() {
@@ -508,6 +701,7 @@ class AudioStudioEngine(private val context: Context) {
         runCatching { audioRecord?.stop() }
         runCatching { audioRecord?.release() }
         audioRecord = null
+        recordingThread = null
     }
 
     // -------------------------------------------------------------------------
@@ -554,15 +748,28 @@ class AudioStudioEngine(private val context: Context) {
                     .build()
             )
             mp.setDataSource(f.absolutePath)
-            mp.prepare()
-            mediaPlayerPrepared = true
-            val seekMs = (startSec * 1000f).roundToInt().coerceIn(0, (mp.duration - 1).coerceAtLeast(0))
-            mp.seekTo(seekMs)
-            runCatching {
-                mp.playbackParams = mp.playbackParams.setSpeed(playbackRate.coerceIn(0.5f, 2.0f))
+            mp.setOnPreparedListener { player ->
+                if (mediaPlayer !== player) return@setOnPreparedListener
+                mediaPlayerPrepared = true
+                runCatching {
+                    val seekMs = (startSec * 1000f).roundToInt().coerceIn(0, (player.duration - 1).coerceAtLeast(0))
+                    player.seekTo(seekMs)
+                    runCatching {
+                        player.playbackParams = player.playbackParams.setSpeed(playbackRate.coerceIn(0.5f, 2.0f))
+                    }
+                    player.start()
+                }.onFailure {
+                    stopPlayback()
+                }
             }
-            mp.setOnCompletionListener { onComplete() }
-            mp.start()
+            mp.setOnErrorListener { player, _, _ ->
+                if (mediaPlayer === player) stopPlayback()
+                true
+            }
+            mp.setOnCompletionListener { player ->
+                if (mediaPlayer === player) onComplete()
+            }
+            mp.prepareAsync()
         } catch (_: Exception) {
             stopPlayback()
         }
@@ -570,11 +777,12 @@ class AudioStudioEngine(private val context: Context) {
 
     fun stopPlayback() {
         mediaPlayerPrepared = false
-        runCatching {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
-        }
+        val mp = mediaPlayer
         mediaPlayer = null
+        if (mp != null) {
+            runCatching { mp.stop() }
+            runCatching { mp.release() }
+        }
         stopSfxPlayback()
     }
 
@@ -592,16 +800,27 @@ class AudioStudioEngine(private val context: Context) {
                     .build()
             )
             mp.setDataSource(f.absolutePath)
-            mp.prepare()
-            val seekMs = (startSec * 1000f).roundToInt().coerceIn(0, (mp.duration - 1).coerceAtLeast(0))
-            mp.seekTo(seekMs)
-            runCatching {
-                mp.playbackParams = mp.playbackParams.setSpeed(playbackRate.coerceIn(0.5f, 2.0f))
+            mp.setOnPreparedListener { player ->
+                if (sfxMediaPlayer !== player) return@setOnPreparedListener
+                runCatching {
+                    val seekMs = (startSec * 1000f).roundToInt().coerceIn(0, (player.duration - 1).coerceAtLeast(0))
+                    player.seekTo(seekMs)
+                    runCatching {
+                        player.playbackParams = player.playbackParams.setSpeed(playbackRate.coerceIn(0.5f, 2.0f))
+                    }
+                    player.start()
+                }.onFailure {
+                    stopSfxPlayback()
+                }
             }
-            mp.setOnCompletionListener {
-                if (sfxMediaPlayer === mp) stopSfxPlayback()
+            mp.setOnErrorListener { player, _, _ ->
+                if (sfxMediaPlayer === player) stopSfxPlayback()
+                true
             }
-            mp.start()
+            mp.setOnCompletionListener { player ->
+                if (sfxMediaPlayer === player) stopSfxPlayback()
+            }
+            mp.prepareAsync()
         } catch (_: Exception) {
             stopSfxPlayback()
         }
@@ -611,7 +830,8 @@ class AudioStudioEngine(private val context: Context) {
         val mp = sfxMediaPlayer
         sfxMediaPlayer = null
         if (mp != null) {
-            runCatching { mp.stop(); mp.release() }
+            runCatching { mp.stop() }
+            runCatching { mp.release() }
         }
     }
 
@@ -627,14 +847,14 @@ class AudioStudioEngine(private val context: Context) {
         val voicePcm = project.audioPath
             ?.let { File(it) }
             ?.takeIf { it.exists() && it.length() > 44 }
-            ?.let { readWavAs44100Mono(it) }
+            ?.let { readWavAsCanonicalMono(it) }
         val sfxPcm = SoundEffectsEngine.renderProjectSfxPcm(project, voicePcm)
         SoundEffectsEngine.writeWavFile(outFile, sfxPcm, SAMPLE_RATE)
         outFile
     }
 
     // -------------------------------------------------------------------------
-    // IMPORT ANY AUDIO (MP3 / WAV / M4A / AAC / OGG) -> 44.1kHz MONO WAV
+    // IMPORT ANY AUDIO (MP3 / WAV / M4A / AAC / OGG) -> 48kHz MONO WAV
     // -------------------------------------------------------------------------
 
     suspend fun importAudioUriToWav(uri: Uri, targetName: String = "imported_${UUID.randomUUID().toString().take(6)}.wav"): File? =
@@ -678,19 +898,27 @@ class AudioStudioEngine(private val context: Context) {
                 val info = MediaCodec.BufferInfo()
                 var sawInputEOS = false
                 var sawOutputEOS = false
+                var idleRetries = 0
 
-                while (!sawOutputEOS) {
+                while (!sawOutputEOS && idleRetries < 240) {
+                    coroutineContext.ensureActive()
+                    var progressed = false
                     if (!sawInputEOS) {
                         val inIdx = codec.dequeueInputBuffer(5000)
                         if (inIdx >= 0) {
-                            val buf = codec.getInputBuffer(inIdx)!!
-                            val sampleSize = extractor.readSampleData(buf, 0)
-                            if (sampleSize < 0) {
-                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                sawInputEOS = true
+                            progressed = true
+                            val buf = codec.getInputBuffer(inIdx)
+                            if (buf == null) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
                             } else {
-                                codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
-                                extractor.advance()
+                                val sampleSize = extractor.readSampleData(buf, 0)
+                                if (sampleSize < 0) {
+                                    codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    sawInputEOS = true
+                                } else {
+                                    codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                                    extractor.advance()
+                                }
                             }
                         }
                     }
@@ -698,6 +926,7 @@ class AudioStudioEngine(private val context: Context) {
                     val outIdx = codec.dequeueOutputBuffer(info, 5000)
                     when {
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            progressed = true
                             val newFmt = codec.outputFormat
                             if (newFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                                 srcSampleRate = newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -710,12 +939,15 @@ class AudioStudioEngine(private val context: Context) {
                             }
                         }
                         outIdx >= 0 -> {
+                            progressed = true
                             if (info.size > 0) {
-                                val outBuf = codec.getOutputBuffer(outIdx)!!
-                                val chunk = ByteArray(info.size)
-                                outBuf.position(info.offset)
-                                outBuf.get(chunk)
-                                pcmStream.write(chunk)
+                                val outBuf = codec.getOutputBuffer(outIdx)
+                                if (outBuf != null) {
+                                    val chunk = ByteArray(info.size)
+                                    outBuf.position(info.offset)
+                                    outBuf.get(chunk)
+                                    pcmStream.write(chunk)
+                                }
                             }
                             codec.releaseOutputBuffer(outIdx, false)
                             if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -723,6 +955,7 @@ class AudioStudioEngine(private val context: Context) {
                             }
                         }
                     }
+                    if (progressed) idleRetries = 0 else idleRetries++
                 }
 
                 val rawBytes = pcmStream.toByteArray()
@@ -731,6 +964,8 @@ class AudioStudioEngine(private val context: Context) {
                 val resampled = resampleLinear(mono, srcSampleRate, SAMPLE_RATE)
                 writePcm16Wav(outFile, resampled, SAMPLE_RATE)
                 outFile
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 tryCopyRawWavFallback(uri, outFile)
             } finally {
@@ -780,7 +1015,7 @@ class AudioStudioEngine(private val context: Context) {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(temp).use { output -> input.copyTo(output) }
             } ?: return null
-            val mono = readWavAs44100Mono(temp)
+            val mono = readWavAsCanonicalMono(temp, SAMPLE_RATE)
             temp.delete()
             if (mono.isEmpty()) null else {
                 writePcm16Wav(outFile, mono, SAMPLE_RATE)
@@ -803,7 +1038,7 @@ class AudioStudioEngine(private val context: Context) {
         pitchShift: Float = 1.0f,
         speedScale: Float = 1.0f
     ): File = withContext(Dispatchers.IO) {
-        var samples = readWavAs44100Mono(sourceFile)
+        var samples = readWavAsCanonicalMono(sourceFile, SAMPLE_RATE)
         if (samples.isEmpty()) return@withContext sourceFile
 
         if (trimSilence) {
@@ -862,7 +1097,7 @@ class AudioStudioEngine(private val context: Context) {
 
     suspend fun analyzeAudioWav(wavFile: File, targetSpeakers: Int = 0): AudioAnalysisResult =
         withContext(Dispatchers.IO) {
-            val pcm = readWavAs44100Mono(wavFile)
+            val pcm = readWavAsCanonicalMono(wavFile, SAMPLE_RATE)
             analyzePcmSamples(pcm, SAMPLE_RATE, targetSpeakers)
         }
 
@@ -1470,13 +1705,25 @@ class AudioStudioEngine(private val context: Context) {
     // WAV I/O HELPERS
     // -------------------------------------------------------------------------
 
+    fun readWavAsCanonicalMono(file: File, targetRate: Int = SAMPLE_RATE): ShortArray {
+        if (!file.exists() || file.length() <= 44) return ShortArray(0)
+        val bytes = FileInputStream(file).use { it.readBytes() }
+        return parseWavBytesToMono(bytes, targetRate)
+    }
+
+    fun parseWavBytesToCanonicalMono(bytes: ByteArray, targetRate: Int = SAMPLE_RATE): ShortArray =
+        parseWavBytesToMono(bytes, targetRate)
+
     fun readWavAs44100Mono(file: File): ShortArray {
         if (!file.exists() || file.length() <= 44) return ShortArray(0)
         val bytes = FileInputStream(file).use { it.readBytes() }
-        return parseWavBytesToMono44100(bytes)
+        return parseWavBytesToMono(bytes, 44_100)
     }
 
-    fun parseWavBytesToMono44100(bytes: ByteArray): ShortArray {
+    fun parseWavBytesToMono44100(bytes: ByteArray): ShortArray =
+        parseWavBytesToMono(bytes, 44_100)
+
+    private fun parseWavBytesToMono(bytes: ByteArray, targetRate: Int): ShortArray {
         if (bytes.size < 44) return ShortArray(0)
         val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val riff = String(bytes, 0, 4, Charsets.US_ASCII)
@@ -1487,7 +1734,7 @@ class AudioStudioEngine(private val context: Context) {
 
         var audioFormat = 1
         var channels = 1
-        var sampleRate = SAMPLE_RATE
+        var sampleRate = targetRate
         var bitsPerSample = 16
         var dataOffset = -1
         var dataSize = 0
@@ -1537,32 +1784,116 @@ class AudioStudioEngine(private val context: Context) {
             }
             (sum / channels).roundToInt().coerceIn(-32767, 32767).toShort()
         }
-        return if (sampleRate == SAMPLE_RATE) mono else resampleLinear(mono, sampleRate, SAMPLE_RATE)
+        return if (sampleRate == targetRate) mono else resampleLinear(mono, sampleRate, targetRate)
     }
 
-    private fun resampleLinear(input: ShortArray, srcRate: Int, dstRate: Int): ShortArray {
-        if (input.isEmpty() || srcRate == dstRate) return input
-        val ratio = srcRate.toDouble() / dstRate.toDouble()
-        val outLen = (input.size / ratio).roundToInt().coerceAtLeast(1)
-        val out = ShortArray(outLen)
-        for (i in 0 until outLen) {
-            val pos = i * ratio
-            val i0 = floor(pos).toInt().coerceIn(0, input.size - 1)
-            val i1 = (i0 + 1).coerceAtMost(input.size - 1)
-            val frac = pos - i0
-            out[i] = (input[i0] * (1.0 - frac) + input[i1] * frac).roundToInt().toShort()
-        }
-        return out
-    }
+    private fun resampleLinear(input: ShortArray, srcRate: Int, dstRate: Int): ShortArray =
+        TimelineSyncEngine.resampleToCanonical(input, srcRate, srcChannels = 1, dstRate = dstRate)
 
     fun writePcm16Wav(file: File, samples: ShortArray, sampleRate: Int = SAMPLE_RATE) {
         file.parentFile?.mkdirs()
         val dataBytes = samples.size.toLong() * 2L
-        FileOutputStream(file).use { fos ->
-            fos.write(createWavHeader(dataBytes, sampleRate, 1))
-            val bb = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-            bb.asShortBuffer().put(samples)
-            fos.write(bb.array())
+        BufferedOutputStream(FileOutputStream(file), 65_536).use { out ->
+            out.write(createWavHeader(dataBytes, sampleRate, 1))
+            val chunkShorts = 8192
+            val byteBuf = ByteArray(chunkShorts * 2)
+            var idx = 0
+            while (idx < samples.size) {
+                val count = min(chunkShorts, samples.size - idx)
+                for (k in 0 until count) {
+                    val s = samples[idx + k].toInt()
+                    byteBuf[k * 2] = (s and 0xFF).toByte()
+                    byteBuf[k * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+                }
+                out.write(byteBuf, 0, count * 2)
+                idx += count
+            }
+        }
+    }
+
+    private fun writeSegmentsPcm16WavStreaming(
+        file: File,
+        segments: List<ShortArray>,
+        totalSamples: Long,
+        sampleRate: Int
+    ) {
+        file.parentFile?.mkdirs()
+        val dataBytes = totalSamples * 2L
+        BufferedOutputStream(FileOutputStream(file), 65_536).use { out ->
+            out.write(createWavHeader(dataBytes, sampleRate, 1))
+            val byteBuf = ByteArray(8192 * 2)
+            for (seg in segments) {
+                var idx = 0
+                while (idx < seg.size) {
+                    val count = min(8192, seg.size - idx)
+                    for (k in 0 until count) {
+                        val s = seg[idx + k].toInt()
+                        byteBuf[k * 2] = (s and 0xFF).toByte()
+                        byteBuf[k * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+                    }
+                    out.write(byteBuf, 0, count * 2)
+                    idx += count
+                }
+            }
+        }
+    }
+
+    private fun writeMasterVoicePartsWavStreaming(
+        file: File,
+        partPcmMap: Map<String, ShortArray>,
+        timeline: MasterTimeline,
+        sampleRate: Int
+    ) {
+        file.parentFile?.mkdirs()
+        val dataBytes = timeline.totalSamples * 2L
+        BufferedOutputStream(FileOutputStream(file), 65_536).use { out ->
+            out.write(createWavHeader(dataBytes, sampleRate, 1))
+            val byteBuf = ByteArray(8192 * 2)
+            val zeroBuf = ByteArray(8192 * 2)
+            var cursor = 0L
+            val orderedSpans = timeline.partSpans.sortedBy { it.startSample }
+            for (span in orderedSpans) {
+                val gap = (span.startSample - cursor).coerceAtLeast(0L)
+                var gapRem = gap
+                while (gapRem > 0L) {
+                    val chunk = min(8192L, gapRem).toInt()
+                    out.write(zeroBuf, 0, chunk * 2)
+                    gapRem -= chunk
+                }
+                cursor += gap
+
+                val pcm = partPcmMap[span.partId]
+                val expectedLen = (span.endSample - span.startSample).coerceAtLeast(0L)
+                var writtenForPart = 0L
+                if (pcm != null && pcm.isNotEmpty() && expectedLen > 0L) {
+                    val countTotal = min(pcm.size.toLong(), expectedLen).toInt()
+                    var idx = 0
+                    while (idx < countTotal) {
+                        val count = min(8192, countTotal - idx)
+                        for (k in 0 until count) {
+                            val s = pcm[idx + k].toInt()
+                            byteBuf[k * 2] = (s and 0xFF).toByte()
+                            byteBuf[k * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+                        }
+                        out.write(byteBuf, 0, count * 2)
+                        idx += count
+                    }
+                    writtenForPart = countTotal.toLong()
+                }
+                var padRem = (expectedLen - writtenForPart).coerceAtLeast(0L)
+                while (padRem > 0L) {
+                    val chunk = min(8192L, padRem).toInt()
+                    out.write(zeroBuf, 0, chunk * 2)
+                    padRem -= chunk
+                }
+                cursor += expectedLen
+            }
+            var tailRem = (timeline.totalSamples - cursor).coerceAtLeast(0L)
+            while (tailRem > 0L) {
+                val chunk = min(8192L, tailRem).toInt()
+                out.write(zeroBuf, 0, chunk * 2)
+                tailRem -= chunk
+            }
         }
     }
 

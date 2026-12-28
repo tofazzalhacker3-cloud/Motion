@@ -1394,7 +1394,7 @@ object StoryAndJsonEngine {
             appendLine("- Topic: $cleanTopic")
             appendLine("- Target Duration: ${plan.label} (${plan.totalSeconds}s total, ${plan.sceneCountMin}–${plan.sceneCountMax} scenes)")
             appendLine("- Language: Natural emotional Bangla (Unicode) for title, chapter, speaker dialogue, document text, and end-card quote. Keep JSON keys/IDs in English.")
-            appendLine("- Pacing Arc: Cold Open Courtyard (Day) → Family Tension (Sunset Two-Shot) → Storm / Interior Lamp Conflict → Kinetic Year Jump (`year_counter`) → Stamp Deed Proof (`document_closeup`) → River Ghat Resolution → Starry Navy Outro (`end_card`).")
+            appendLine("- Pacing Arc: Cold Open Courtyard (Day) → Family Tension (Sunset Two-Shot) → Storm / Interior Lamp Conflict → Year Jump (`year_counter`) → Stamp Deed Proof (`document_closeup`) → River Ghat Resolution → Starry Navy Outro (`end_card`).")
             appendLine()
             appendLine("## ALLOWED IDs")
             appendLine("- Cast IDs: rafiq (Rafiq), sister_rupa (Rupa), elder_man (Abdul Chacha), child_boy (Babul), mother (Mom), father (Dad), rafi (Rafi), mina (Mina)")

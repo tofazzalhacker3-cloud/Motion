@@ -42,10 +42,12 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.studio.app.R
 import com.studio.app.ui.theme.CarbonBg
 import com.studio.app.ui.theme.CarbonHairline
 import com.studio.app.ui.theme.CarbonInk
@@ -113,6 +115,7 @@ fun StudioHeroBanner(
         progress = 0.92f
     }
 
+    val appName = stringResource(R.string.app_name)
     val actIndex = when {
         progress < 0.28f -> 0
         progress < 0.56f -> 1
@@ -123,7 +126,7 @@ fun StudioHeroBanner(
         0 -> "01 / 2D CARTOON"
         1 -> "02 / CHARACTER RIGS"
         2 -> "03 / VOICE + AUTO SFX"
-        else -> "04 / 2D STUDIO"
+        else -> "04 / ${appName.uppercase()}"
     }
 
     val monitorBg = CarbonBg
@@ -287,89 +290,79 @@ fun StudioHeroBanner(
                         val numeral = heroEaseInOutCubic(heroSeg(lt, 0.34f, 0.64f))
                         val diamond = heroEaseOutBack(heroSeg(lt, 0.54f, 0.74f))
                         val lockPulse = heroSeg(lt, 0.62f, 0.82f)
-                        val specular = heroSeg(lt, 0.66f, 0.92f)
                         val textIn = heroEaseOutCubic(heroSeg(lt, 0.38f, 0.66f))
                         val ruleIn = heroEaseOutCubic(heroSeg(lt, 0.48f, 0.74f))
                         val endFade = 1f - heroSeg(lt, 0.92f, 1.0f)
 
-                        Canvas(modifier = Modifier.matchParentSize()) {
-                            drawPromoIntroBackdropGrid(alpha = (1f - heroSeg(lt, 0.90f, 1.0f)) * 0.9f)
-                            drawViewfinderMarks(ink.copy(alpha = 0.35f * endFade))
-                        }
-
-                        Row(
+                        Box(
                             modifier = Modifier
                                 .matchParentSize()
-                                .padding(horizontal = StudioSpace.md)
-                                .graphicsLayer { alpha = endFade },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                                .background(LogoOffWhite)
                         ) {
-                            Canvas(
+                            Row(
                                 modifier = Modifier
-                                    .size(104.dp)
-                                    .testTag("hero_vector_logo_nobg")
+                                    .matchParentSize()
+                                    .padding(horizontal = StudioSpace.md)
+                                    .graphicsLayer { alpha = endFade },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
                             ) {
-                                drawTwoDStudioLogoPartByPart(
-                                    celBackProg = celBack,
-                                    celFrontStrokeProg = celFrontStroke,
-                                    celFrontFillProg = celFrontFill,
-                                    numeralProg = numeral,
-                                    diamondProg = diamond,
-                                    bracketsProg = brackets,
-                                    bracketsStrokeProg = bracketsStroke,
-                                    lockTickPulse = lockPulse,
-                                    specularSweep = specular
-                                )
-                            }
-
-                            Spacer(Modifier.width(StudioSpace.sm))
-
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.graphicsLayer {
-                                    alpha = textIn
-                                    translationX = (1f - textIn) * 14f
-                                }
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "2D ",
-                                        style = MaterialTheme.typography.headlineSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = (-0.6).sp
-                                        ),
-                                        color = accent
-                                    )
-                                    Text(
-                                        text = "Studio",
-                                        style = MaterialTheme.typography.headlineSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = (-0.6).sp
-                                        ),
-                                        color = ink
-                                    )
-                                }
-                                Box(
+                                Canvas(
                                     modifier = Modifier
-                                        .width((124.dp * ruleIn).coerceAtLeast(1.dp))
-                                        .height(1.dp)
-                                        .background(divider)
-                                )
-                                Text(
-                                    text = "2D CARTOON · SFX · MP4",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontSize = 9.5.sp,
-                                        letterSpacing = 1.0.sp
-                                    ),
-                                    color = accent
-                                )
-                                Text(
-                                    text = "Your mobile 2D animation desk",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                    color = inkMuted
-                                )
+                                        .size(100.dp)
+                                        .testTag("hero_vector_logo_nobg")
+                                ) {
+                                    drawTwoDStudioLogoPartByPart(
+                                        celBackProg = celBack,
+                                        celFrontStrokeProg = celFrontStroke,
+                                        celFrontFillProg = celFrontFill,
+                                        numeralProg = numeral,
+                                        diamondProg = diamond,
+                                        bracketsProg = brackets,
+                                        bracketsStrokeProg = bracketsStroke,
+                                        lockTickPulse = lockPulse,
+                                        specularSweep = 0f
+                                    )
+                                }
+
+                                Spacer(Modifier.width(StudioSpace.sm))
+
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.graphicsLayer {
+                                        alpha = textIn
+                                        translationX = (1f - textIn) * 14f
+                                    }
+                                ) {
+                                    Text(
+                                        text = appName,
+                                        style = MaterialTheme.typography.headlineSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = (-0.6).sp
+                                        ),
+                                        color = LogoBlack
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width((124.dp * ruleIn).coerceAtLeast(1.dp))
+                                            .height(1.5.dp)
+                                            .background(LogoBlack)
+                                    )
+                                    Text(
+                                        text = "2D CARTOON · SFX · MP4",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 9.5.sp,
+                                            letterSpacing = 1.0.sp
+                                        ),
+                                        color = LogoBlack
+                                    )
+                                    Text(
+                                        text = "Your mobile 2D animation desk",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                        color = LogoMutedInk
+                                    )
+                                }
                             }
                         }
                     }

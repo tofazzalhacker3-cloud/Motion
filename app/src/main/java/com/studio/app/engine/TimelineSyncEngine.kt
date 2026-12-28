@@ -29,8 +29,8 @@ object TimelineSyncEngine {
 
     const val SAMPLE_RATE: Int = 48_000
     const val GAP_SAMPLES: Int = 7_200       // 150 ms pause between voice parts
-    const val LEAD_IN_SAMPLES: Int = 12_000  // 250 ms silent lead-in before speech starts
-    const val TAIL_SAMPLES: Int = 19_200     // 400 ms silent hold after speech ends
+    const val LEAD_IN_SAMPLES: Int = 0       // leading silence trimmed before placement
+    const val TAIL_SAMPLES: Int = 7_200      // exact 150 ms tail padding after measured audio
 
     const val MAX_CLAUSE_CHARS: Int = 110
     const val MAX_CLAUSE_WORDS: Int = 16
@@ -409,5 +409,322 @@ object TimelineSyncEngine {
                 endDriftMs = abs(frameEndMs - audioEndMs)
             )
         }
+    }
+
+    /**
+     * Trims leading and trailing near-silence from synthesized TTS/AI PCM while keeping a tiny
+     * safety margin so soft initial consonants and trailing breath releases are never clipped.
+     */
+    fun trimLeadingAndTrailingSilence(
+        pcm: ShortArray,
+        sampleRate: Int = SAMPLE_RATE,
+        threshold: Int = 260,
+        keepLeadMs: Int = 8,
+        keepTailMs: Int = 20
+    ): ShortArray {
+        if (pcm.isEmpty()) return pcm
+        val safeThresh = threshold.coerceAtLeast(32)
+        val win = (sampleRate * 0.004).roundToInt().coerceAtLeast(16)
+        var firstVoice = -1
+        var i = 0
+        while (i < pcm.size) {
+            val end = (i + win).coerceAtMost(pcm.size)
+            var peak = 0
+            for (k in i until end) {
+                val a = abs(pcm[k].toInt())
+                if (a > peak) peak = a
+            }
+            if (peak >= safeThresh) {
+                firstVoice = i
+                break
+            }
+            i += win
+        }
+        if (firstVoice < 0) {
+            // Entire clip is silence: return empty rather than dead air
+            return ShortArray(0)
+        }
+
+        var lastVoice = pcm.lastIndex
+        var j = pcm.size - 1
+        while (j >= firstVoice) {
+            val start = (j - win + 1).coerceAtLeast(firstVoice)
+            var peak = 0
+            for (k in start..j) {
+                val a = abs(pcm[k].toInt())
+                if (a > peak) peak = a
+            }
+            if (peak >= safeThresh) {
+                lastVoice = j
+                break
+            }
+            j -= win
+        }
+
+        val leadPad = (sampleRate * keepLeadMs / 1000.0).roundToInt().coerceAtLeast(0)
+        val tailPad = (sampleRate * keepTailMs / 1000.0).roundToInt().coerceAtLeast(0)
+        val outStart = (firstVoice - leadPad).coerceAtLeast(0)
+        val outEnd = (lastVoice + tailPad).coerceAtMost(pcm.lastIndex)
+        if (outEnd <= outStart) return ShortArray(0)
+        return pcm.copyOfRange(outStart, outEnd + 1)
+    }
+
+    /**
+     * Converts arbitrary-rate, arbitrary-channel 16-bit PCM into a single canonical mono sample rate
+     * (default [SAMPLE_RATE] = 48,000 Hz) using linear interpolation before concatenation.
+     */
+    fun resampleToCanonical(
+        pcm: ShortArray,
+        srcRate: Int,
+        srcChannels: Int = 1,
+        dstRate: Int = SAMPLE_RATE
+    ): ShortArray {
+        if (pcm.isEmpty()) return pcm
+        val ch = srcChannels.coerceAtLeast(1)
+        val mono: ShortArray = if (ch == 1) {
+            pcm
+        } else {
+            val frames = pcm.size / ch
+            ShortArray(frames) { f ->
+                var sum = 0
+                val base = f * ch
+                for (c in 0 until ch) {
+                    sum += pcm[base + c].toInt()
+                }
+                (sum / ch).coerceIn(-32767, 32767).toShort()
+            }
+        }
+        val safeSrc = srcRate.coerceAtLeast(8_000)
+        val safeDst = dstRate.coerceAtLeast(8_000)
+        if (safeSrc == safeDst || mono.isEmpty()) return mono
+        val ratio = safeSrc.toDouble() / safeDst.toDouble()
+        val outLen = (mono.size / ratio).roundToLong().coerceAtLeast(1L).toInt()
+        return ShortArray(outLen) { idx ->
+            val pos = idx * ratio
+            val i0 = pos.toInt().coerceIn(0, mono.lastIndex)
+            val i1 = (i0 + 1).coerceAtMost(mono.lastIndex)
+            val frac = pos - i0
+            (mono[i0] * (1.0 - frac) + mono[i1] * frac).roundToInt().coerceIn(-32767, 32767).toShort()
+        }
+    }
+
+    /**
+     * Builds the master timeline directly from each scene's real decoded PCM audio sample count.
+     * Scene duration = measured audio sample count + exact 150 ms tail padding ([TAIL_SAMPLES]).
+     * Silent scenes (empty PCM) retain their authored duration quantized to exact integer samples.
+     */
+    fun buildMasterTimelineFromSceneAudio(
+        scenes: List<CartoonScene>,
+        scenePcmList: List<ShortArray>,
+        sampleRate: Int = SAMPLE_RATE,
+        tailSamples: Int = (sampleRate * 0.150).roundToInt()
+    ): Pair<MasterTimeline, List<CartoonScene>> {
+        val safeSr = sampleRate.coerceAtLeast(8_000)
+        val safeTail = tailSamples.coerceAtLeast(0).toLong()
+        val sceneSpans = ArrayList<SceneTimelineSpan>(scenes.size)
+        val partSpans = ArrayList<PartTimelineSpan>(scenes.size)
+        val updatedScenes = ArrayList<CartoonScene>(scenes.size)
+
+        var cursor = 0L
+        var anySpeech = false
+        scenes.forEachIndexed { idx, scene ->
+            val pcm = scenePcmList.getOrNull(idx)
+            val startSample = cursor
+            if (pcm != null && pcm.isNotEmpty()) {
+                anySpeech = true
+                val speechStart = startSample
+                val speechEnd = speechStart + pcm.size.toLong()
+                val endSample = speechEnd + safeTail
+                val span = SceneTimelineSpan(
+                    sceneIndex = idx,
+                    startSample = startSample,
+                    endSample = endSample,
+                    speechStartSample = speechStart,
+                    speechEndSample = speechEnd
+                )
+                sceneSpans.add(span)
+                partSpans.add(
+                    PartTimelineSpan(
+                        partId = "${scene.id}_voice",
+                        sceneIndex = idx,
+                        startSample = speechStart,
+                        endSample = speechEnd,
+                        sampleCount = pcm.size
+                    )
+                )
+                updatedScenes.add(
+                    scene.copy(
+                        durationSec = span.durationSec(safeSr),
+                        speechStartSec = 0f,
+                        speechEndSec = pcm.size.toFloat() / safeSr.toFloat()
+                    )
+                )
+                cursor = endSample
+            } else {
+                val silentSamples = (scene.durationSec.coerceAtLeast(0.5f).toDouble() * safeSr).roundToLong()
+                    .coerceAtLeast((safeSr / 2).toLong())
+                val endSample = startSample + silentSamples
+                sceneSpans.add(
+                    SceneTimelineSpan(
+                        sceneIndex = idx,
+                        startSample = startSample,
+                        endSample = endSample,
+                        speechStartSample = -1L,
+                        speechEndSample = -1L
+                    )
+                )
+                updatedScenes.add(
+                    scene.copy(
+                        durationSec = silentSamples.toFloat() / safeSr.toFloat(),
+                        speechStartSec = -1f,
+                        speechEndSec = -1f
+                    )
+                )
+                cursor = endSample
+            }
+        }
+
+        val timeline = MasterTimeline(
+            sampleRate = safeSr,
+            totalSamples = cursor,
+            sceneSpans = sceneSpans,
+            partSpans = partSpans,
+            isAudioMaster = anySpeech
+        )
+        return timeline to updatedScenes
+    }
+
+    /**
+     * Resolves `(sceneIndex, localTimeSec)` from the shared sample-exact [MasterTimeline]
+     * when audio-mastered, or from double-precision cumulative durations otherwise.
+     * Used identically by both real-time preview and MP4 export so they never drift apart.
+     */
+    fun sceneIndexAndLocalTime(project: ProjectDocument, timeSec: Float): Pair<Int, Float> {
+        val scenes = project.cartoonScenes
+        if (scenes.isEmpty()) return 0 to 0f
+        val safeT = timeSec.coerceAtLeast(0f).toDouble()
+        val tl = project.timeline
+        if (tl != null && tl.isAudioMaster && tl.sceneSpans.size == scenes.size) {
+            val sr = tl.sampleRate.coerceAtLeast(1).toDouble()
+            for (span in tl.sceneSpans) {
+                val startSec = span.startSample / sr
+                val endSec = span.endSample / sr
+                if (safeT < endSec || span.sceneIndex == scenes.lastIndex) {
+                    val local = (safeT - startSec).coerceIn(0.0, (endSec - startSec).coerceAtLeast(0.0))
+                    return span.sceneIndex.coerceIn(0, scenes.lastIndex) to local.toFloat()
+                }
+            }
+            val last = tl.sceneSpans.last()
+            return scenes.lastIndex to ((last.endSample - last.startSample) / sr).toFloat()
+        }
+        var cursor = 0.0
+        for (i in scenes.indices) {
+            val dur = scenes[i].durationSec.coerceAtLeast(0.5f).toDouble()
+            if (safeT < cursor + dur || i == scenes.lastIndex) {
+                val local = (safeT - cursor).coerceIn(0.0, dur)
+                return i to local.toFloat()
+            }
+            cursor += dur
+        }
+        return scenes.lastIndex to scenes.last().durationSec.coerceAtLeast(0.5f)
+    }
+
+    /**
+     * Returns the exact scene start time in seconds from the shared [MasterTimeline]
+     * (or double-precision cumulative durations when no audio master is attached).
+     */
+    fun sceneStartTimeSec(project: ProjectDocument, index: Int): Float {
+        val scenes = project.cartoonScenes
+        if (scenes.isEmpty()) return 0f
+        val clamped = index.coerceIn(0, scenes.size)
+        val tl = project.timeline
+        if (tl != null && tl.isAudioMaster && tl.sceneSpans.size == scenes.size) {
+            val sr = tl.sampleRate.coerceAtLeast(1).toDouble()
+            return if (clamped >= tl.sceneSpans.size) {
+                (tl.totalSamples / sr).toFloat()
+            } else {
+                (tl.sceneSpans[clamped].startSample / sr).toFloat()
+            }
+        }
+        var sum = 0.0
+        for (i in 0 until clamped) {
+            sum += scenes[i].durationSec.coerceAtLeast(0.5f).toDouble()
+        }
+        return sum.toFloat()
+    }
+
+    /**
+     * Builds the total sample count for a project, preferring [MasterTimeline.totalSamples].
+     */
+    fun totalProjectSamples(project: ProjectDocument, sampleRate: Int = SAMPLE_RATE): Long {
+        val tl = project.timeline
+        if (tl != null && tl.totalSamples > 0L && tl.sampleRate == sampleRate) {
+            return tl.totalSamples
+        }
+        val durSec = project.cartoonScenes.sumOf { it.durationSec.coerceAtLeast(0.5f).toDouble() }
+            .coerceAtLeast(0.5)
+        return (durSec * sampleRate).roundToLong().coerceAtLeast(1024L)
+    }
+
+    /**
+     * Computes exact per-scene expected (audio sample) vs actual (video frame PTS) start times.
+     */
+    fun computeSceneDriftReport(timeline: MasterTimeline, fps: Int): List<SyncDriftEntry> {
+        val sr = timeline.sampleRate.toDouble().coerceAtLeast(1.0)
+        val safeFps = fps.coerceAtLeast(1).toDouble()
+        return timeline.sceneSpans.map { span ->
+            val audioStartMs = span.startSample * 1000.0 / sr
+            val startFrame = (span.startSample * safeFps / sr).roundToLong()
+            val frameStartMs = startFrame * 1000.0 / safeFps
+
+            val audioEndMs = span.endSample * 1000.0 / sr
+            val endFrame = (span.endSample * safeFps / sr).roundToLong()
+            val frameEndMs = endFrame * 1000.0 / safeFps
+
+            SyncDriftEntry(
+                partId = "scene_${span.sceneIndex}",
+                sceneIndex = span.sceneIndex,
+                audioStartMs = audioStartMs,
+                frameStartMs = frameStartMs,
+                startDriftMs = abs(frameStartMs - audioStartMs),
+                audioEndMs = audioEndMs,
+                frameEndMs = frameEndMs,
+                endDriftMs = abs(frameEndMs - audioEndMs)
+            )
+        }
+    }
+
+    /**
+     * Formats and logs expected vs actual start time of every scene to Logcat (`2DStudioSync`).
+     * Safe to call in local JVM unit tests (ignores stubbed `android.util.Log`).
+     */
+    fun logSceneSyncReport(tag: String, timeline: MasterTimeline, fps: Int): String {
+        val entries = computeSceneDriftReport(timeline, fps)
+        val maxDrift = entries.maxOfOrNull { maxOf(it.startDriftMs, it.endDriftMs) } ?: 0.0
+        val sb = StringBuilder()
+        sb.append("SceneSync[$tag] sr=${timeline.sampleRate} fps=$fps scenes=${entries.size} totalSamples=${timeline.totalSamples} maxDriftMs=${"%.2f".format(maxDrift)}")
+        entries.forEach { e ->
+            sb.append("\n  scene #${e.sceneIndex}: expected=${"%.2f".format(e.audioStartMs)}ms actual=${"%.2f".format(e.frameStartMs)}ms drift=${"%.2f".format(e.startDriftMs)}ms")
+        }
+        val report = sb.toString()
+        runCatching { android.util.Log.i("2DStudioSync", report) }
+        return report
+    }
+
+    /**
+     * Formats and logs expected vs actual frame start times for every [PartTimelineSpan]
+     * using [computeDriftReport]. Safe to call in local JVM unit tests.
+     */
+    fun logPartDriftReport(tag: String, timeline: MasterTimeline, fps: Int): String {
+        val entries = computeDriftReport(timeline, fps)
+        val maxDrift = entries.maxOfOrNull { maxOf(it.startDriftMs, it.endDriftMs) } ?: 0.0
+        val sb = StringBuilder()
+        sb.append("PartSync[$tag] sr=${timeline.sampleRate} fps=$fps parts=${entries.size} totalSamples=${timeline.totalSamples} maxDriftMs=${"%.2f".format(maxDrift)}")
+        entries.forEach { e ->
+            sb.append("\n  part ${e.partId} (scene #${e.sceneIndex}): expected=${"%.2f".format(e.audioStartMs)}ms actual=${"%.2f".format(e.frameStartMs)}ms drift=${"%.2f".format(e.startDriftMs)}ms")
+        }
+        val report = sb.toString()
+        runCatching { android.util.Log.i("2DStudioSync", report) }
+        return report
     }
 }

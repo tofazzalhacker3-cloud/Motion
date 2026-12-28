@@ -8,7 +8,7 @@
     </style>
 
     <style name="Theme.TwoDStudio.Splash" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">@color/desk_paper_dark</item>
+        <item name="windowSplashScreenBackground">@color/desk_paper_light</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/splash_transparent_icon</item>
         <item name="postSplashScreenTheme">@style/Theme.TwoDStudio</item>
     </style>

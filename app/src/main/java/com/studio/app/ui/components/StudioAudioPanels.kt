@@ -322,15 +322,43 @@ fun VoiceoverScriptAccordion(
             ) { Text("Timed", maxLines = 1, softWrap = false) }
         }
 
-        Button(
-            onClick = { vm.requestAiVoiceGeneration(null) },
-            enabled = !isSynthesizing,
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("gen_voiceover_btn")
-        ) {
-            Icon(Icons.Filled.AutoAwesome, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text(if (isSynthesizing) "Generating AI Voice..." else "Generate AI Voiceover Track")
+        val voiceProgress by vm.voiceSynthProgress.collectAsState()
+        val voiceStatus by vm.voiceSynthStatus.collectAsState()
+        if (isSynthesizing) {
+            LinearProgressIndicator(
+                progress = { voiceProgress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
+        if (voiceStatus.isNotBlank()) {
+            Text(voiceStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(
+                onClick = { vm.requestAiVoiceGeneration(null) },
+                enabled = !isSynthesizing,
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("gen_voiceover_btn")
+            ) {
+                Icon(Icons.Filled.AutoAwesome, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (isSynthesizing) "Generating AI Voice..." else "Generate AI Voiceover Track")
+            }
+            if (isSynthesizing) {
+                OutlinedButton(
+                    onClick = { vm.cancelVoiceSynthesis() },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("cancel_voice_script_btn")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        }
+
+        FailedVoicePartsSection(vm = vm, project = project, isSynthesizing = isSynthesizing)
 
         OutlinedButton(
             onClick = { vm.navigateTo(StudioRoute.VOICEOVER_SCRIPT) },
@@ -431,16 +459,44 @@ fun AudioVoiceStudioAccordion(
             }
         }
 
-        Button(
-            onClick = { vm.requestAiVoiceGeneration(null) },
-            enabled = !isSynthesizing,
-            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("audio_auto_tts_btn")
-        ) {
-            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(if (isSynthesizing) "Generating AI Voice..." else "AI Voice Generator (Boy/Girl/Old/Ghost)")
+        val voiceProgress by vm.voiceSynthProgress.collectAsState()
+        val voiceStatus by vm.voiceSynthStatus.collectAsState()
+        if (isSynthesizing) {
+            LinearProgressIndicator(
+                progress = { voiceProgress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
+        if (voiceStatus.isNotBlank()) {
+            Text(voiceStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(
+                onClick = { vm.requestAiVoiceGeneration(null) },
+                enabled = !isSynthesizing,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("audio_auto_tts_btn")
+            ) {
+                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (isSynthesizing) "Generating AI Voice..." else "AI Voice Generator (Boy/Girl/Old/Ghost)")
+            }
+            if (isSynthesizing) {
+                OutlinedButton(
+                    onClick = { vm.cancelVoiceSynthesis() },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("cancel_voice_audio_btn")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        }
+
+        FailedVoicePartsSection(vm = vm, project = project, isSynthesizing = isSynthesizing)
 
         if (project.audioPath != null) {
             Row(
@@ -686,6 +742,104 @@ fun SoundEffectsAccordion(
                         label = { Text(tag.label, maxLines = 1) },
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FailedVoicePartsSection(
+    vm: MotionXViewModel,
+    project: ProjectDocument,
+    isSynthesizing: Boolean
+) {
+    val failedParts = remember(project.voiceParts) {
+        project.voiceParts.filter { it.status == VoicePartStatus.FAILED }
+    }
+    val readyCount = remember(project.voiceParts) {
+        project.voiceParts.count { it.status == VoicePartStatus.READY }
+    }
+    val staleCount = remember(project.voiceParts) {
+        project.voiceParts.count { it.status == VoicePartStatus.PENDING }
+    }
+
+    if (project.timeline?.isAudioMaster == true && failedParts.isEmpty() && project.voiceParts.isNotEmpty()) {
+        Surface(
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    "Master Audio Synced · $readyCount/${project.voiceParts.size} parts · 48 kHz",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+        }
+    } else if (staleCount > 0 && failedParts.isEmpty() && project.voiceParts.isNotEmpty()) {
+        Text(
+            "$staleCount edited line(s) need voice regeneration ($readyCount cached).",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.tertiary
+        )
+    }
+
+    if (failedParts.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                "Failed voice lines (${failedParts.size}) — retry without re-generating cached lines:",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error
+            )
+            failedParts.forEach { part ->
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "${part.speaker}: \"${part.text}\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                part.error ?: "Synthesis failed",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { vm.retryVoicePart(part.id) },
+                            enabled = !isSynthesizing,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("retry_part_${part.id}")
+                        ) {
+                            Text("Retry")
+                        }
+                    }
                 }
             }
         }

@@ -1378,4 +1378,305 @@ class MotionXEngineTest {
         MotionXRenderer.clearCaches()
         bmp.recycle()
     }
+
+    @Test
+    fun timelineSyncEngine_fiveMinuteAudioMaster_staysUnder40msDriftAndLogsEveryScene() {
+        val sr = TimelineSyncEngine.SAMPLE_RATE
+        assertEquals("Canonical sample rate must be 48,000 Hz", 48_000, sr)
+        assertEquals("Tail padding must be exactly 150 ms at 48 kHz", 7_200, TimelineSyncEngine.TAIL_SAMPLES)
+
+        // Build ~5-minute (300s) story with varied non-frame-aligned scene PCM durations
+        // so rounding drift would accumulate severely if float durations were used naively.
+        val count = 80
+        val scenes = (0 until count).map { idx ->
+            CartoonScene(
+                id = "s_$idx",
+                speaker = if (idx % 2 == 0) "Rafiq" else "Mom",
+                text = "Line number $idx spoken clearly for sync testing.",
+                bgId = "home",
+                durationSec = 1.0f // intentionally wrong estimate; audio must override
+            )
+        }
+        val pcmPerScene = (0 until count).map { idx ->
+            // 3.55s to 3.71s varied odd sample counts (~3.6s + 0.15s tail = 3.75s * 80 = 300s)
+            val samples = (3.55 * sr).toInt() + ((idx * 1777) % (0.16 * sr).toInt())
+            ShortArray(samples) { s -> ((s * 7 + idx * 13) % 10_000 - 5_000).toShort() }
+        }
+
+        val (timeline, updatedScenes) = TimelineSyncEngine.buildMasterTimelineFromSceneAudio(
+            scenes = scenes,
+            scenePcmList = pcmPerScene,
+            sampleRate = sr,
+            tailSamples = TimelineSyncEngine.TAIL_SAMPLES
+        )
+
+        assertTrue(timeline.isAudioMaster)
+        assertEquals(count, timeline.sceneSpans.size)
+        val totalSec = timeline.totalSamples.toDouble() / sr
+        assertTrue("Expected ~5-minute timeline (~300s), got ${totalSec}s", totalSec in 295.0..305.0)
+
+        // Verify every scene equals exact measured audio duration + 150ms tail padding
+        var expectedCursor = 0L
+        for (i in 0 until count) {
+            val span = timeline.sceneSpans[i]
+            val expectedLen = pcmPerScene[i].size.toLong() + TimelineSyncEngine.TAIL_SAMPLES.toLong()
+            assertEquals("Scene #$i startSample mismatch", expectedCursor, span.startSample)
+            assertEquals("Scene #$i endSample mismatch", expectedCursor + expectedLen, span.endSample)
+            assertEquals(
+                "Scene #$i durationSec must equal audio + 150ms tail",
+                expectedLen.toFloat() / sr.toFloat(),
+                updatedScenes[i].durationSec,
+                1e-4f
+            )
+            expectedCursor += expectedLen
+        }
+
+        // Verify drift < 40ms at start, middle, and end for both 24fps and 30fps
+        listOf(24, 30).forEach { fps ->
+            val report = TimelineSyncEngine.computeSceneDriftReport(timeline, fps)
+            assertEquals(count, report.size)
+            val checkIndices = listOf(0, count / 2, count - 1)
+            checkIndices.forEach { idx ->
+                val e = report[idx]
+                assertTrue(
+                    "fps=$fps scene #$idx start drift=${e.startDriftMs}ms must be < 40ms",
+                    e.startDriftMs < 40.0
+                )
+                assertTrue(
+                    "fps=$fps scene #$idx end drift=${e.endDriftMs}ms must be < 40ms",
+                    e.endDriftMs < 40.0
+                )
+            }
+            val maxDrift = report.maxOf { maxOf(it.startDriftMs, it.endDriftMs) }
+            assertTrue("fps=$fps max drift across all $count scenes ($maxDrift ms) must be < 40ms", maxDrift < 40.0)
+
+            val log = TimelineSyncEngine.logSceneSyncReport("UnitTest", timeline, fps)
+            assertTrue(log.contains("scene #0:"))
+            assertTrue(log.contains("scene #${count / 2}:"))
+            assertTrue(log.contains("scene #${count - 1}:"))
+            assertTrue(log.contains("expected="))
+            assertTrue(log.contains("actual="))
+        }
+
+        // Verify preview/export shared lookup matches exact master timeline spans
+        val proj = ProjectDocument(
+            title = "5 Min Sync Test",
+            cartoonScenes = updatedScenes,
+            timeline = timeline
+        )
+        listOf(0, count / 2, count - 1).forEach { idx ->
+            val expectedStartSec = TimelineSyncEngine.sceneStartTimeSec(proj, idx)
+            val (resolvedIdx, localSec) = TimelineSyncEngine.sceneIndexAndLocalTime(proj, expectedStartSec + 0.05f)
+            assertEquals("Resolved scene index must match master span", idx, resolvedIdx)
+            assertEquals("Resolved local time must match offset", 0.05f, localSec, 0.005f)
+        }
+    }
+
+    @Test
+    fun timelineSyncEngine_trimSilence_removesDeadAirWithoutClippingSpeech() {
+        val sr = TimelineSyncEngine.SAMPLE_RATE
+        val leadSilence = ShortArray(sr / 2) { 0 } // 500 ms dead air
+        val speech = ShortArray(sr / 4) { i -> (kotlin.math.sin(i * 0.08) * 12_000).toInt().toShort() }
+        val tailSilence = ShortArray(sr / 2) { 0 } // 500 ms dead air
+        val combined = leadSilence + speech + tailSilence
+
+        val trimmed = TimelineSyncEngine.trimLeadingAndTrailingSilence(combined, sr)
+        assertTrue(
+            "Trimmed PCM (${trimmed.size}) must be much shorter than raw (${combined.size})",
+            trimmed.size < combined.size / 2
+        )
+        assertTrue(
+            "Trimmed PCM (${trimmed.size}) must preserve full speech body (${speech.size})",
+            trimmed.size >= speech.size
+        )
+    }
+
+    @Test
+    fun timelineSyncEngine_resampleToCanonical_convertsSampleRateAndChannels() {
+        // 1 second of 22,050 Hz stereo -> 48,000 samples mono
+        val srcRate = 22_050
+        val stereoFrames = srcRate
+        val stereo = ShortArray(stereoFrames * 2) { idx ->
+            val f = idx / 2
+            (kotlin.math.sin(f * 0.05) * 10_000).toInt().toShort()
+        }
+        val mono48k = TimelineSyncEngine.resampleToCanonical(stereo, srcRate = srcRate, srcChannels = 2, dstRate = 48_000)
+        assertEquals(48_000, mono48k.size)
+
+        // 1 second of 44,100 Hz mono -> 48,000 samples mono
+        val mono44k = ShortArray(44_100) { i -> (kotlin.math.sin(i * 0.03) * 8_000).toInt().toShort() }
+        val converted44k = TimelineSyncEngine.resampleToCanonical(mono44k, srcRate = 44_100, srcChannels = 1, dstRate = 48_000)
+        assertEquals(48_000, converted44k.size)
+    }
+
+    @Test
+    fun phase1_banglaTenSceneProject_voicePartsSync_cacheAndRetry() = kotlinx.coroutines.runBlocking {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val engine = AudioStudioEngine(ctx)
+        val tmpRoot = java.io.File.createTempFile("p1_test_", "").apply { delete(); mkdirs() }
+        val cacheDir = java.io.File(tmpRoot, "parts")
+        val masterWav = java.io.File(tmpRoot, "master.wav")
+
+        try {
+            val banglaLines = listOf(
+                "আজ সকালে গ্রামের দোকানে খুব ভিড়। সবাই চালের দাম জিজ্ঞেস করছে!",
+                "রাফিক খাতা খুলে হিসাব মেলাতে লাগল। কোথাও একটা বড় ভুল হয়েছে?",
+                "মা বললেন, শান্ত হয়ে দেখো বাবা, সত্যিটা নিশ্চয়ই বেরিয়ে আসবে।",
+                "দোকানদার তখন ধীরে ধীরে পাল্লায় চাল ওজন করলেন।",
+                "পুরোনো খাতায় পাঁচ হাজার টাকা জমা থাকার কথা লেখা ছিল!",
+                "কিন্তু আজকের হিসাবে সেই টাকা আর দেখা যাচ্ছে না কেন?",
+                "রহিম চাচা কাছে এসে চশমা ঠিক করে পাতাগুলো উল্টালেন।",
+                "দেখো, এখানে তারিখের নিচে অন্য কারো হাতের লেখা আছে!",
+                "সবাই অবাক হয়ে একে অপরের মুখের দিকে তাকিয়ে রইল।",
+                "শেষ পর্যন্ত সত্যিটা সবার সামনে পরিষ্কার হয়ে গেল।"
+            )
+            val scenes = banglaLines.mapIndexed { idx, line ->
+                CartoonScene(
+                    id = "bn_scene_$idx",
+                    speaker = if (idx % 3 == 0) "রহিম" else if (idx % 3 == 1) "রাফিক" else "মা",
+                    text = line,
+                    bgId = "shop",
+                    durationSec = 1.0f // intentionally too short — audio must drive scene duration
+                )
+            }
+            val project = ProjectDocument(
+                id = "bn_10_scene_proj",
+                title = "বাংলা দশ দৃশ্যের গল্প",
+                cartoonScenes = scenes,
+                voiceoverEnabled = true
+            )
+
+            var callCount = 0
+            val expectedLenById = mutableMapOf<String, Int>()
+            val synth = object : VoicePartSynthesizer {
+                override suspend fun synthesize(part: VoicePart): Result<ShortArray> {
+                    callCount++
+                    // Deterministic non-frame-aligned tone burst (1.1s..2.3s at 48kHz)
+                    val len = 52_800 + ((part.index * 5_431) % 58_000)
+                    expectedLenById[part.id] = len
+                    val pcm = ShortArray(len) { i ->
+                        (kotlin.math.sin(i * 0.06 + part.index) * 14_000).toInt().toShort()
+                    }
+                    return Result.success(pcm)
+                }
+            }
+
+            // 1. First full synthesis
+            val res1 = engine.synthesizeProjectVoicePartsMaster(
+                project = project,
+                fps = 30,
+                customSynthesizer = synth,
+                partsCacheDir = cacheDir,
+                outputWavFile = masterWav
+            )
+            assertNotNull(res1)
+            val r1 = res1!!
+            assertTrue("Expected zero failed parts, got ${r1.failedParts}", r1.failedParts.isEmpty())
+            assertTrue("Master timeline must be audio-mastered", r1.timeline.isAudioMaster)
+            assertEquals("All 10 scenes must have spans", 10, r1.timeline.sceneSpans.size)
+            assertTrue("Multi-clause Bangla script should produce > 10 VoiceParts", r1.voiceParts.size > 10)
+            assertEquals(r1.voiceParts.size, r1.synthesizedPartCount)
+            assertEquals(0, r1.cachedPartCount)
+            assertNotNull("audioPath must be populated when all parts succeed", r1.updatedProject.audioPath)
+
+            // Verify NO part is truncated
+            r1.timeline.partSpans.forEach { span ->
+                val rawLen = expectedLenById[span.partId]!!
+                assertEquals("Part ${span.partId} must not be truncated", rawLen, span.sampleCount)
+                assertEquals(rawLen.toLong(), span.endSample - span.startSample)
+            }
+
+            // Verify every part starts within 40 ms of its frame via computeDriftReport
+            listOf(24, 30).forEach { fps ->
+                val drift = TimelineSyncEngine.computeDriftReport(r1.timeline, fps)
+                assertEquals(r1.voiceParts.size, drift.size)
+                drift.forEach { d ->
+                    assertTrue(
+                        "fps=$fps part ${d.partId} startDrift=${d.startDriftMs}ms must be < 40ms",
+                        d.startDriftMs < 40.0
+                    )
+                    assertTrue(
+                        "fps=$fps part ${d.partId} endDrift=${d.endDriftMs}ms must be < 40ms",
+                        d.endDriftMs < 40.0
+                    )
+                }
+            }
+
+            // Verify total video length == total audio length
+            val wavPcm = engine.readWavAsCanonicalMono(masterWav, 48_000)
+            assertEquals("Master WAV sample count must equal MasterTimeline.totalSamples", r1.timeline.totalSamples, wavPcm.size.toLong())
+            assertEquals(
+                "Project totalDurationSec must equal WAV duration",
+                wavPcm.size.toFloat() / 48_000f,
+                r1.updatedProject.totalDurationSec,
+                1e-4f
+            )
+
+            // 2. Cache hit test: unchanged script synthesizes ZERO parts
+            callCount = 0
+            val resCached = engine.synthesizeProjectVoicePartsMaster(
+                project = r1.updatedProject,
+                fps = 30,
+                customSynthesizer = synth,
+                partsCacheDir = cacheDir,
+                outputWavFile = masterWav
+            )!!
+            assertEquals(0, resCached.synthesizedPartCount)
+            assertEquals(r1.voiceParts.size, resCached.cachedPartCount)
+            assertEquals(0, callCount)
+
+            // 3. Edit ONE scene: only that scene's changed part re-synthesizes
+            val editedScenes = r1.updatedProject.cartoonScenes.toMutableList()
+            editedScenes[4] = editedScenes[4].copy(text = "পুরোনো খাতায় দশ হাজার টাকা জমা লেখা ছিল!")
+            val editedProject = r1.updatedProject.copy(cartoonScenes = editedScenes)
+            callCount = 0
+            val resEdited = engine.synthesizeProjectVoicePartsMaster(
+                project = editedProject,
+                fps = 30,
+                customSynthesizer = synth,
+                partsCacheDir = cacheDir,
+                outputWavFile = masterWav
+            )!!
+            assertEquals("Only the 1 edited part should re-synthesize", 1, resEdited.synthesizedPartCount)
+            assertEquals(r1.voiceParts.size - 1, resEdited.cachedPartCount)
+            assertEquals(1, callCount)
+
+            // 4. Single-part failure reports FAILED clearly & clears audioPath; retry fixes only that part
+            val targetFailPart = resEdited.voiceParts.first { it.sceneIndex == 2 }
+            val failingSynth = object : VoicePartSynthesizer {
+                override suspend fun synthesize(part: VoicePart): Result<ShortArray> {
+                    return if (part.id == targetFailPart.id) {
+                        Result.failure(IllegalStateException("Network timeout"))
+                    } else synth.synthesize(part)
+                }
+            }
+            val resFailed = engine.synthesizeProjectVoicePartsMaster(
+                project = resEdited.updatedProject,
+                fps = 30,
+                onlyPartIds = setOf(targetFailPart.id),
+                customSynthesizer = failingSynth,
+                partsCacheDir = cacheDir,
+                outputWavFile = masterWav
+            )!!
+            assertEquals(1, resFailed.failedParts.size)
+            assertEquals(targetFailPart.id, resFailed.failedParts.first().id)
+            assertNull("audioPath must stay null when any voice part failed", resFailed.updatedProject.audioPath)
+
+            // Retry only the failed part -> restores READY and full master WAV
+            callCount = 0
+            val resRetried = engine.synthesizeProjectVoicePartsMaster(
+                project = resFailed.updatedProject,
+                fps = 30,
+                onlyPartIds = setOf(targetFailPart.id),
+                customSynthesizer = synth,
+                partsCacheDir = cacheDir,
+                outputWavFile = masterWav
+            )!!
+            assertTrue("Expected zero failures after retry", resRetried.failedParts.isEmpty())
+            assertEquals(1, callCount)
+            assertNotNull("audioPath must be restored after retry succeeds", resRetried.updatedProject.audioPath)
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
 }

@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="desk_paper_light">#F4F1EA</color>
+    <color name="desk_paper_light">#FAFAFA</color>
     <color name="desk_paper_dark">#141413</color>
     <color name="desk_vermilion">#E5482D</color>
-    <color name="desk_cobalt">#2546C7</color>
-    <color name="desk_ink">#161616</color>
+    <color name="desk_ink">#0A0A0A</color>
 </resources>

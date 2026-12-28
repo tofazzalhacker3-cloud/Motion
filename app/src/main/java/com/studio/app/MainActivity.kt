@@ -23,13 +23,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.studio.app.data.local.AppThemeMode
 import com.studio.app.ui.components.AnimatedMotionXSplash
 import com.studio.app.ui.components.MotionXTopBar
-import com.studio.app.ui.components.StudioDrawerContent
+import com.studio.app.ui.components.StudioBottomBar
 import com.studio.app.ui.screens.*
 import com.studio.app.ui.theme.MotionXTheme
 import com.studio.app.viewmodel.MotionXViewModel
 import com.studio.app.viewmodel.StudioRoute
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,14 +44,17 @@ class MainActivity : ComponentActivity() {
                 AppThemeMode.LIGHT -> false
             }
 
+            val showSplashState = remember { mutableStateOf(true) }
+            val useDarkBars = effectiveDark && !showSplashState.value
+
             SideEffect {
                 enableEdgeToEdge(
-                    statusBarStyle = if (effectiveDark) {
+                    statusBarStyle = if (useDarkBars) {
                         SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                     } else {
                         SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
                     },
-                    navigationBarStyle = if (effectiveDark) {
+                    navigationBarStyle = if (useDarkBars) {
                         SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                     } else {
                         SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
@@ -61,30 +63,43 @@ class MainActivity : ComponentActivity() {
             }
 
             MotionXTheme(darkTheme = effectiveDark) {
-                MotionXAppRoot(vm = vm, effectiveDark = effectiveDark)
+                MotionXAppRoot(
+                    vm = vm,
+                    effectiveDark = effectiveDark,
+                    showSplash = showSplashState.value,
+                    onSplashFinished = { showSplashState.value = false }
+                )
             }
         }
     }
 }
 
 @Composable
-fun MotionXAppRoot(vm: MotionXViewModel, effectiveDark: Boolean) {
+fun MotionXAppRoot(
+    vm: MotionXViewModel,
+    effectiveDark: Boolean,
+    showSplash: Boolean = true,
+    onSplashFinished: () -> Unit = {}
+) {
     val currentRoute by vm.currentRoute.collectAsState()
     val canGoBack by vm.canGoBack.collectAsState()
     val settings by vm.settings.collectAsState()
     val savedProjects by vm.savedProjects.collectAsState()
+    val customCharacters by vm.customCharacters.collectAsState()
     val toastMsg by vm.toastMessage.collectAsState()
     val isCartesiaBusy by vm.isCartesiaBusy.collectAsState()
     val showCartesiaKeyDialog by vm.showCartesiaKeyDialog.collectAsState()
+    val debugRigOverlay by vm.debugRigOverlay.collectAsState()
 
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
 
-    var showSplash by remember { mutableStateOf(true) }
+    val isRootTab = currentRoute == StudioRoute.HOME ||
+        currentRoute == StudioRoute.PROJECTS ||
+        currentRoute == StudioRoute.SETTINGS
+
     LaunchedEffect(Unit) {
-        delay(4850L)
-        showSplash = false
+        delay(1300L)
+        onSplashFinished()
     }
 
     LaunchedEffect(toastMsg) {
@@ -94,99 +109,99 @@ fun MotionXAppRoot(vm: MotionXViewModel, effectiveDark: Boolean) {
         }
     }
 
-    BackHandler(enabled = drawerState.isOpen || canGoBack) {
-        if (drawerState.isOpen) {
-            scope.launch { drawerState.close() }
-        } else {
+    BackHandler(enabled = canGoBack || currentRoute != StudioRoute.HOME) {
+        if (canGoBack) {
             vm.navigateBack()
+        } else {
+            vm.selectRootTab(StudioRoute.HOME)
         }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        ModalNavigationDrawer(
-            drawerState = drawerState,
-            drawerContent = {
-                StudioDrawerContent(
-                    currentRoute = currentRoute,
-                    projectCount = savedProjects.size,
-                    onNavigate = { vm.navigateTo(it) },
-                    onClose = { scope.launch { drawerState.close() } }
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                MotionXTopBar(
+                    route = currentRoute,
+                    canGoBack = canGoBack,
+                    darkTheme = effectiveDark,
+                    onBack = { vm.navigateBack() },
+                    onToggleTheme = {
+                        vm.setThemeMode(if (effectiveDark) AppThemeMode.LIGHT else AppThemeMode.DARK)
+                    },
+                    onOpenGuide = { vm.navigateTo(StudioRoute.GUIDE) }
                 )
-            }
-        ) {
-            Scaffold(
-                modifier = Modifier.fillMaxSize(),
-                contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                topBar = {
-                    MotionXTopBar(
-                        route = currentRoute,
-                        canGoBack = canGoBack,
-                        darkTheme = effectiveDark,
-                        onBack = { vm.navigateBack() },
-                        onOpenMenu = { scope.launch { drawerState.open() } },
-                        onToggleTheme = {
-                            vm.setThemeMode(if (effectiveDark) AppThemeMode.LIGHT else AppThemeMode.DARK)
-                        },
-                        onOpenGuide = { vm.navigateTo(StudioRoute.GUIDE) }
+            },
+            bottomBar = {
+                if (isRootTab) {
+                    StudioBottomBar(
+                        currentRoute = currentRoute,
+                        onSelectTab = vm::selectRootTab
                     )
                 }
-            ) { innerPadding ->
-                Box(
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                AnimatedContent(
+                    targetState = currentRoute,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    AnimatedContent(
-                        targetState = currentRoute,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = 680.dp),
-                        label = "route_transition"
-                    ) { route ->
-                        when (route) {
-                            StudioRoute.HOME -> HomeDashboardScreen(
-                                savedProjects = savedProjects,
-                                onNavigate = { vm.navigateTo(it) },
-                                onLoadTemplate = { vm.loadStockTemplate(it) },
-                                onOpenSavedProject = { vm.openSavedProject(it) }
-                            )
-                            StudioRoute.STORY_QUICK -> QuickStoryScreen(vm)
-                            StudioRoute.CREATE_2D -> Create2DStoryScreen(vm)
-                            StudioRoute.AUDIO_TO_VIDEO -> AudioToVideoScreen(vm)
-                            StudioRoute.JSON_VIDEO -> JsonToVideoScreen(vm)
-                            StudioRoute.AI_FORM -> AiPromptBuilderScreen(vm)
-                            StudioRoute.CATEGORY_STUDIO -> CategoryTwistScreen(vm)
-                            StudioRoute.CHARACTER_DESIGNER -> CharacterDesignerScreen(vm)
-                            StudioRoute.STOCK_LIBRARY -> StockLibraryScreen(vm)
-                            StudioRoute.PROJECTS -> MyProjectsScreen(vm)
-                            StudioRoute.PREVIEW -> PreviewStudioScreen(vm)
-                            StudioRoute.VOICEOVER_SCRIPT -> VoiceoverScriptScreen(vm)
-                            StudioRoute.GUIDE -> GuideScreen(onNavigate = { vm.navigateTo(it) })
-                            StudioRoute.SETTINGS -> SettingsScreen(
-                                settings = settings,
-                                effectiveDark = effectiveDark,
-                                isCartesiaBusy = isCartesiaBusy,
-                                onSetThemeMode = vm::setThemeMode,
-                                onSetDefaultSubtitles = vm::setDefaultSubtitles,
-                                onSetDefaultVoiceover = vm::setDefaultVoiceover,
-                                onSetDefaultRatio = vm::setDefaultRatio,
-                                onSetDefaultVoiceSpeed = vm::setDefaultVoiceSpeed,
-                                onSetCartesiaEnabled = vm::setCartesiaEnabled,
-                                onSetCartesiaApiKey = vm::setCartesiaApiKey,
-                                onSetCartesiaBaseUrl = vm::setCartesiaBaseUrl,
-                                onSetCartesiaModelId = vm::setCartesiaModelId,
-                                onSetCartesiaApiVersion = vm::setCartesiaApiVersion,
-                                onSetCartesiaVoiceId = vm::setCartesiaVoiceId,
-                                onAutoFetchCartesiaVoices = vm::autoFetchAndAssignCartesiaVoices,
-                                onPreviewCartesiaVoice = vm::previewCartesiaVoice,
-                                onOpenUrl = vm::openExternalUrl
-                            )
-                            StudioRoute.ALL_FEATURES -> AllFeaturesScreen(onNavigate = { vm.navigateTo(it) })
-                            StudioRoute.DEVELOPER -> DeveloperScreen(onOpenGuide = { vm.navigateTo(StudioRoute.GUIDE) })
-                        }
+                        .widthIn(max = 680.dp),
+                    label = "route_transition"
+                ) { route ->
+                    when (route) {
+                        StudioRoute.HOME -> HomeDashboardScreen(
+                            savedProjects = savedProjects,
+                            customCharacters = customCharacters,
+                            onNavigate = { vm.navigateTo(it) },
+                            onLoadTemplate = { vm.loadStockTemplate(it) },
+                            onOpenSavedProject = { vm.openSavedProject(it) },
+                            onOpenAllVideos = { vm.selectRootTab(StudioRoute.PROJECTS) }
+                        )
+                        StudioRoute.STORY_QUICK -> QuickStoryScreen(vm)
+                        StudioRoute.CREATE_2D -> Create2DStoryScreen(vm)
+                        StudioRoute.AUDIO_TO_VIDEO -> AudioToVideoScreen(vm)
+                        StudioRoute.JSON_VIDEO -> JsonToVideoScreen(vm)
+                        StudioRoute.AI_FORM -> AiPromptBuilderScreen(vm)
+                        StudioRoute.CATEGORY_STUDIO -> CategoryTwistScreen(vm)
+                        StudioRoute.CHARACTER_DESIGNER -> CharacterDesignerScreen(vm)
+                        StudioRoute.STOCK_LIBRARY -> StockLibraryScreen(vm)
+                        StudioRoute.PROJECTS -> MyProjectsScreen(vm)
+                        StudioRoute.PREVIEW -> PreviewStudioScreen(vm)
+                        StudioRoute.VOICEOVER_SCRIPT -> VoiceoverScriptScreen(vm)
+                        StudioRoute.GUIDE -> GuideScreen(onNavigate = { vm.navigateTo(it) })
+                        StudioRoute.SETTINGS -> SettingsScreen(
+                            settings = settings,
+                            effectiveDark = effectiveDark,
+                            isCartesiaBusy = isCartesiaBusy,
+                            debugRigOverlay = debugRigOverlay,
+                            onToggleDebugRigOverlay = vm::toggleDebugRigOverlay,
+                            onNavigate = { vm.navigateTo(it) },
+                            onSetThemeMode = vm::setThemeMode,
+                            onSetDefaultSubtitles = vm::setDefaultSubtitles,
+                            onSetDefaultVoiceover = vm::setDefaultVoiceover,
+                            onSetDefaultRatio = vm::setDefaultRatio,
+                            onSetDefaultVoiceSpeed = vm::setDefaultVoiceSpeed,
+                            onSetCartesiaEnabled = vm::setCartesiaEnabled,
+                            onSetCartesiaApiKey = vm::setCartesiaApiKey,
+                            onSetCartesiaBaseUrl = vm::setCartesiaBaseUrl,
+                            onSetCartesiaModelId = vm::setCartesiaModelId,
+                            onSetCartesiaApiVersion = vm::setCartesiaApiVersion,
+                            onSetCartesiaVoiceId = vm::setCartesiaVoiceId,
+                            onAutoFetchCartesiaVoices = vm::autoFetchAndAssignCartesiaVoices,
+                            onPreviewCartesiaVoice = vm::previewCartesiaVoice,
+                            onOpenUrl = vm::openExternalUrl
+                        )
+                        StudioRoute.ALL_FEATURES -> AllFeaturesScreen(onNavigate = { vm.navigateTo(it) })
+                        StudioRoute.DEVELOPER -> DeveloperScreen(onOpenGuide = { vm.navigateTo(StudioRoute.GUIDE) })
                     }
                 }
             }
@@ -194,7 +209,7 @@ fun MotionXAppRoot(vm: MotionXViewModel, effectiveDark: Boolean) {
 
         AnimatedMotionXSplash(
             visible = showSplash,
-            onDismiss = { showSplash = false }
+            onDismiss = onSplashFinished
         )
 
         if (showCartesiaKeyDialog) {

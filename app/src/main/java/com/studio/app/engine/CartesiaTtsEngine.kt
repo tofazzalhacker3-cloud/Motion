@@ -6,8 +6,11 @@ import com.studio.app.data.local.StudioSettings
 import com.studio.app.model.CartesiaVoiceCategory
 import com.studio.app.model.CharacterEmotion
 import com.studio.app.model.CharacterRig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -142,7 +145,7 @@ object CartesiaTtsEngine {
     }
 
     /**
-     * Synthesizes a single line via Cartesia REST API returning raw WAV bytes (`pcm_s16le`, 44.1kHz).
+     * Synthesizes a single line via Cartesia REST API returning raw WAV bytes (`pcm_s16le`, 48kHz).
      */
     suspend fun synthesizeLineWavBytes(
         settings: StudioSettings,
@@ -188,6 +191,7 @@ object CartesiaTtsEngine {
 
         var conn: HttpURLConnection? = null
         try {
+            coroutineContext.ensureActive()
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = CONNECT_TIMEOUT_MS
@@ -201,17 +205,24 @@ object CartesiaTtsEngine {
                 os.write(payload.toString().toByteArray(Charsets.UTF_8))
                 os.flush()
             }
+            coroutineContext.ensureActive()
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val bodyBytes = stream?.use { it.readBytes() } ?: ByteArray(0)
             if (code !in 200..299) {
-                val errMsg = bodyBytes.toString(Charsets.UTF_8).take(180).ifBlank { "HTTP $code" }
-                return@withContext CartesiaSynthResult(null, category, "Cartesia error ($code): $errMsg")
+                val friendly = when (code) {
+                    401, 403 -> "Invalid or unauthorized Cartesia API key"
+                    429 -> "Cartesia rate limit reached — wait and retry"
+                    else -> bodyBytes.toString(Charsets.UTF_8).take(140).ifBlank { "HTTP $code" }
+                }
+                return@withContext CartesiaSynthResult(null, category, "Cartesia error ($code): $friendly")
             }
             if (bodyBytes.size <= 44) {
                 return@withContext CartesiaSynthResult(null, category, "Empty audio returned by Cartesia")
             }
             CartesiaSynthResult(bodyBytes, category, null)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             CartesiaSynthResult(null, category, e.message ?: "Network error contacting Cartesia")
         } finally {
@@ -270,6 +281,8 @@ object CartesiaTtsEngine {
                     }
                 }
                 Result.success(voices)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 Result.failure(e)
             } finally {
@@ -325,7 +338,7 @@ object CartesiaTtsEngine {
     }
 
     /**
-     * Converts raw Cartesia WAV bytes into 44.1kHz mono 16-bit PCM.
+     * Converts raw Cartesia WAV bytes into 48kHz mono 16-bit PCM.
      */
     fun decodeWavBytesToMonoPcm(wavBytes: ByteArray): ShortArray {
         if (wavBytes.size < 44) return ShortArray(0)
